@@ -11,7 +11,7 @@ import socketserver
 import urllib.parse as urllib_parse
 from dataclasses import dataclass
 from http import HTTPStatus, server
-from typing import Any, Callable, Type
+from typing import Any, Callable, Iterator, Type
 
 from .._osname import OSName
 from .exceptions import UnsupportedPlatformException
@@ -45,7 +45,9 @@ class RequestHandler(server.BaseHTTPRequestHandler):
         self._DEFAULT_HANDLER = _DefaultRequestHandler()
         self._HANDLER_TYPE = handler_type
 
-        def _subclasses(cls: type):
+        def _subclasses(
+            cls: Type[ResourceRequestHandler],
+        ) -> Iterator[Type[ResourceRequestHandler]]:
             for sc in cls.__subclasses__():
                 yield from _subclasses(sc)
                 yield sc
