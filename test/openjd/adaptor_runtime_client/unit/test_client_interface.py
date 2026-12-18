@@ -302,7 +302,7 @@ class TestClientInterface:
         mocked_HTTPConnection_close: mock.Mock,
     ) -> None:
         mocked_response = mock.Mock()
-        mocked_response.status = "mocked_status"
+        mocked_response.status = HTTPStatus.OK
         mocked_response.reason = "mocked_reason"
         mocked_response.length = None
 
@@ -335,9 +335,36 @@ class TestClientInterface:
             ]
         )
 
-        assert status == "mocked_status"
+        assert status == HTTPStatus.OK
         assert reason == "mocked_reason"
         assert str(action) == str(a1)
+
+    @mock.patch("http.client.HTTPConnection.close")
+    @mock.patch("http.client.HTTPConnection.request")
+    @mock.patch("http.client.HTTPConnection.getresponse")
+    def test_request_next_action_ignores_error_body(
+        self,
+        mocked_HTTPConnection_getresponse: mock.Mock,
+        mocked_HTTPConnection_request: mock.Mock,
+        mocked_HTTPConnection_close: mock.Mock,
+    ) -> None:
+        # GIVEN
+        body = b"This request is for another server."
+        mocked_response = mock.Mock()
+        mocked_response.status = HTTPStatus.MISDIRECTED_REQUEST
+        mocked_response.reason = "Misdirected Request"
+        mocked_response.length = len(body)
+        mocked_response.read.return_value = body
+        mocked_HTTPConnection_getresponse.return_value = mocked_response
+        dcc_client = FakeClient("127.0.0.1:1234/id")
+
+        # WHEN
+        status, reason, action = dcc_client._request_next_action()
+
+        # THEN
+        assert status == HTTPStatus.MISDIRECTED_REQUEST
+        assert reason == "Misdirected Request"
+        assert action is None
 
     @mock.patch("http.client.HTTPConnection.close")
     @mock.patch("http.client.HTTPConnection.request")
@@ -440,6 +467,30 @@ class TestPerformAction:
                 "An error was raised when trying to connect to the server: 404 Not found\n"
                 in capsys.readouterr().err
             )
+
+    @pytest.mark.parametrize(
+        "status", [HTTPStatus.FORBIDDEN, HTTPStatus.MISDIRECTED_REQUEST], ids=["403", "421"]
+    )
+    @mock.patch.object(_ClientInterface, "_perform_action")
+    def test_poll_stops_when_server_rejects_client(
+        self, mocked_perform_action: mock.Mock, status: HTTPStatus
+    ) -> None:
+        # GIVEN
+        with mock.patch.object(
+            _ClientInterface,
+            "_request_next_action",
+            side_effect=[(status, status.phrase, None)],
+        ) as mocked_request_next_action:
+            dcc_client = FakeClient("127.0.0.1:1234/id")
+
+            # WHEN
+            with pytest.raises(RuntimeError) as raised:
+                dcc_client.poll()
+
+        # THEN
+        assert f"{int(status)} {status.phrase}" in str(raised.value)
+        mocked_request_next_action.assert_called_once()
+        mocked_perform_action.assert_not_called()
 
     def test_perform_action(self) -> None:
         a1 = _Action("hello_world", {"arg1": "Hello!", "arg2": "How are you?"})

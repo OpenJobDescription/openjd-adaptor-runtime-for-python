@@ -21,6 +21,11 @@ class BackgroundHTTPServer(LoopbackHTTPServer):
     This server stores the stateful information of the adaptor backend.
     """
 
+    # Wait for in-flight requests on close so that the backend does not exit before it sends
+    # its response to /shutdown. Requests here are short and bounded by the handler timeout.
+    daemon_threads = False
+    block_on_close = True
+
     def __init__(
         self,
         adaptor_runner: AdaptorRunner,

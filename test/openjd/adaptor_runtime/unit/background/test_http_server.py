@@ -857,3 +857,28 @@ class TestRequestOrdering:
             assert status == HTTPStatus.OK
         finally:
             server._put_lock.release()
+
+    def test_shutdown_waits_for_request_in_progress(self, server: BackgroundHTTPServer) -> None:
+        # GIVEN
+        statuses: list[int] = []
+        server._put_lock.acquire()  # A PUT is in progress
+        try:
+            cancel = threading.Thread(
+                target=lambda: statuses.append(self._send(server, "PUT", "/cancel"))
+            )
+            cancel.start()
+            cancel.join(timeout=0.5)  # Let the request reach the server
+            shutdown = threading.Thread(target=server.shutdown)
+            shutdown.start()
+
+            # WHEN
+            shutdown.join(timeout=0.5)
+
+            # THEN
+            assert shutdown.is_alive(), "shutdown() did not wait for the request in progress"
+        finally:
+            server._put_lock.release()
+        shutdown.join(timeout=5)
+        cancel.join(timeout=5)
+        assert not shutdown.is_alive()
+        assert statuses == [HTTPStatus.OK]
