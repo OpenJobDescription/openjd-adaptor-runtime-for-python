@@ -878,7 +878,9 @@ class TestRequestOrdering:
         signaled = threading.Event()
 
         def record_received() -> None:
-            ready = select.select([sock], [], [], 0)[0]
+            # The handler sends the response on this thread, so if it hasn't sent it yet, nothing
+            # arrives while this waits. The wait covers the time loopback takes to deliver it.
+            ready = select.select([sock], [], [], 1)[0]
             received_before_signal.append(sock.recv(1024, socket.MSG_PEEK) if ready else b"")
             signaled.set()
 

@@ -300,6 +300,7 @@ class TestClientConnected:
         # GIVEN
         server_end, client_end = connection
         client_end.sendall(b"GET")
+        select.select([server_end], [], [], 5)
 
         # THEN
         assert RequestHandler.client_connected(self._handler(server_end))
@@ -311,6 +312,8 @@ class TestClientConnected:
         # GIVEN
         server_end, client_end = connection
         client_end.close()
+        # On Windows, socketpair() uses loopback TCP, so the close takes a moment to arrive
+        select.select([server_end], [], [], 5)
 
         # THEN
         assert not RequestHandler.client_connected(self._handler(server_end))
