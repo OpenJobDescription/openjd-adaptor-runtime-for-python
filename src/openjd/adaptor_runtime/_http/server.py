@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import socket
 import socketserver
+import uuid
 from typing import Any
 
 LOOPBACK_HOST = "127.0.0.1"
@@ -13,8 +14,10 @@ class LoopbackHTTPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     """
     Server that listens on a port the OS picks on the IPv4 loopback address.
 
-    server_path is the "host:port" address that clients connect to. Each request is handled on its
-    own thread, so a request that waits (such as GET /action) does not hold up other requests.
+    server_path is the "host:port/id" address that clients connect to. The ID is unique to this
+    server, so a client with a stale address is turned away by whatever server later gets the port.
+    Each request is handled on its own thread, so a request that waits (such as GET /action) does not
+    hold up other requests.
     """
 
     # Request threads don't keep the process alive, and closing the server doesn't wait for them.
@@ -27,7 +30,8 @@ class LoopbackHTTPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
 
     def __init__(self, handler_class: Any) -> None:
         super().__init__((LOOPBACK_HOST, 0), handler_class)
-        self.server_path = "%s:%d" % self.socket.getsockname()[:2]
+        self.server_id = uuid.uuid4().hex
+        self.server_path = "%s:%d/%s" % (*self.socket.getsockname()[:2], self.server_id)
 
     def server_bind(self) -> None:
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):  # pragma: is-posix

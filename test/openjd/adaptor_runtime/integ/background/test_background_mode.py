@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import http.client as http_client
 import json
 import os
 import pathlib
@@ -20,6 +19,7 @@ import pytest
 
 import openjd.adaptor_runtime._entrypoint as runtime_entrypoint
 from openjd.adaptor_runtime.adaptors import AdaptorState
+from openjd.adaptor_runtime_client.connection import http_connection
 from openjd.adaptor_runtime._background.frontend_runner import (
     FrontendRunner,
     HTTPError,
@@ -102,10 +102,10 @@ class TestDaemonMode:
         assert os.path.exists(connection_file_path)
 
         connection_settings = ConnectionSettingsFileLoader(connection_file_path).load()
-        host, port = connection_settings.socket.rsplit(":", 1)
+        host, port = _host_and_port(connection_settings.socket)
         assert host == "127.0.0.1"
         assert any(
-            conn.laddr == (host, int(port)) and conn.status == psutil.CONN_LISTEN
+            conn.laddr == (host, port) and conn.status == psutil.CONN_LISTEN
             for conn in backend_proc.net_connections(kind="tcp4")
         )
 
@@ -128,9 +128,8 @@ class TestDaemonMode:
         # The "assertion" fails if we time out waiting.
         backend_proc.wait(timeout=1)
 
-        host, port = conn_settings.socket.rsplit(":", 1)
         with pytest.raises(ConnectionRefusedError):
-            socket.create_connection((host, int(port)), timeout=5).close()
+            socket.create_connection(_host_and_port(conn_settings.socket), timeout=5).close()
 
     def test_start(
         self,
@@ -247,10 +246,8 @@ class TestDaemonMode:
         ) -> None:
             # GIVEN
             frontend, _ = initialized_setup
-            host, port = (
-                ConnectionSettingsFileLoader(connection_file_path).load().socket.rsplit(":", 1)
-            )
-            conn = http_client.HTTPConnection(host, int(port), timeout=5)
+            server_path = ConnectionSettingsFileLoader(connection_file_path).load().socket
+            conn = http_connection(server_path, timeout=5)
 
             # WHEN
             conn.request("PUT", "/start", headers=headers)
@@ -275,6 +272,11 @@ class TestDaemonMode:
                 frontend._heartbeat()
             except HTTPError as e:
                 pytest.fail(f"Request failed with an unexpected status code: {e}")
+
+
+def _host_and_port(server_path: str) -> tuple[str, int]:
+    host, port = server_path.partition("/")[0].rsplit(":", 1)
+    return host, int(port)
 
 
 def _wait_for_file_deletion(path: str, timeout_s: float) -> bool:

@@ -19,6 +19,7 @@ from openjd.adaptor_runtime._http import (
     ResourceRequestHandler,
 )
 from openjd.adaptor_runtime._osname import OSName
+from openjd.adaptor_runtime_client.connection import SERVER_ID_HEADER, http_connection
 
 
 class _TestResource(ResourceRequestHandler):
@@ -64,17 +65,16 @@ def server() -> Generator[LoopbackHTTPServer, None, None]:
 
 
 def _address(server: LoopbackHTTPServer) -> tuple[str, int]:
-    host, port = server.server_path.rsplit(":", 1)
-    return host, int(port)
+    host, port = server.server_address[:2]
+    return str(host), port
 
 
 def _connect(server: LoopbackHTTPServer) -> HTTPConnection:
-    return HTTPConnection(*_address(server), timeout=5)
+    return http_connection(server.server_path, timeout=5)
 
 
 def _connect_to(server_path: str) -> HTTPConnection:
-    host, port = server_path.rsplit(":", 1)
-    return HTTPConnection(host, int(port), timeout=5)
+    return http_connection(server_path, timeout=5)
 
 
 class TestLoopbackHTTPServer:
@@ -83,16 +83,17 @@ class TestLoopbackHTTPServer:
         host, port = server.server_address[:2]
         assert host == "127.0.0.1"
         assert port != 0
-        assert server.server_path == f"127.0.0.1:{port}"
+        assert server.server_path == f"127.0.0.1:{port}/{server.server_id}"
 
-    def test_each_server_gets_its_own_port(self) -> None:
+    def test_each_server_gets_its_own_port_and_id(self) -> None:
         # WHEN
         first = LoopbackHTTPServer(_EchoRequestHandler)
         second = LoopbackHTTPServer(_EchoRequestHandler)
 
         # THEN
         try:
-            assert first.server_path != second.server_path
+            assert first.server_address != second.server_address
+            assert first.server_id != second.server_id
         finally:
             first.server_close()
             second.server_close()
@@ -131,6 +132,70 @@ class TestLoopbackHTTPServer:
         # THEN
         assert response.status == HTTPStatus.OK
         assert response.read() == b'{"hello": "world"}'
+
+    @pytest.mark.parametrize(
+        "headers",
+        [
+            pytest.param({}, id="missing"),
+            pytest.param({SERVER_ID_HEADER: "another-server"}, id="other-server"),
+        ],
+    )
+    def test_rejects_request_for_another_server(
+        self, server: LoopbackHTTPServer, headers: dict[str, str]
+    ) -> None:
+        # GIVEN
+        conn = HTTPConnection(*_address(server), timeout=5)
+
+        # WHEN
+        with patch.object(_EchoResource, "get") as mock_get:
+            conn.request("GET", "/echo?text=hello", headers=headers)
+            response = conn.getresponse()
+
+        # THEN
+        assert response.status == HTTPStatus.MISDIRECTED_REQUEST
+        assert response.read() == b"This request is for another server."
+        mock_get.assert_not_called()
+
+    def test_stale_address_does_not_reach_server_on_same_port(self) -> None:
+        # GIVEN
+        old = LoopbackHTTPServer(_EchoRequestHandler)
+        stale_path = old.server_path
+        port = old.server_address[1]
+        old.server_close()
+        with patch.object(
+            LoopbackHTTPServer, "server_bind", lambda s: s.socket.bind(("127.0.0.1", port))
+        ):
+            new = LoopbackHTTPServer(_EchoRequestHandler)
+        thread = threading.Thread(target=new.serve_forever)
+        thread.start()
+
+        # WHEN
+        conn = _connect_to(stale_path)
+        conn.request("GET", "/echo?text=hello")
+        response = conn.getresponse()
+
+        # THEN
+        try:
+            assert new.socket.getsockname()[1] == port
+            assert response.status == HTTPStatus.MISDIRECTED_REQUEST
+        finally:
+            new.shutdown()
+            thread.join()
+
+    def test_access_log_goes_to_debug_logger(
+        self, server: LoopbackHTTPServer, caplog: pytest.LogCaptureFixture, capsys
+    ) -> None:
+        # GIVEN
+        caplog.set_level("DEBUG")
+        conn = _connect(server)
+
+        # WHEN
+        conn.request("GET", "/echo?text=hello")
+        conn.getresponse().read()
+
+        # THEN
+        assert '"GET /echo?text=hello HTTP/1.1" 200' in caplog.text
+        assert "GET /echo" not in capsys.readouterr().err
 
     def test_unknown_path_is_not_implemented(self, server: LoopbackHTTPServer) -> None:
         # GIVEN

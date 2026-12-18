@@ -16,15 +16,16 @@ class TestAdaptorServer:
 
     def test_server_path_is_loopback_address(self, server: AdaptorServer) -> None:
         # THEN
-        assert server.server_path == f"127.0.0.1:{server.server_address[1]}"
+        assert server.server_path == f"127.0.0.1:{server.server_address[1]}/{server.server_id}"
 
     def test_socket_path_is_deprecated_alias_of_server_path(self, server: AdaptorServer) -> None:
         # WHEN
+        original = server.server_path
         with pytest.warns(DeprecationWarning):
             socket_path = server.socket_path
         with pytest.warns(DeprecationWarning):
-            server.socket_path = "127.0.0.1:1"
+            server.socket_path = "127.0.0.1:1/id"
 
         # THEN
-        assert socket_path == f"127.0.0.1:{server.server_address[1]}"
-        assert server.server_path == "127.0.0.1:1"
+        assert socket_path == original
+        assert server.server_path == "127.0.0.1:1/id"

@@ -41,7 +41,7 @@ class TestFrontendRunner:
 
     @pytest.fixture
     def server_name(self) -> str:
-        return "127.0.0.1:1234"
+        return "127.0.0.1:1234/id"
 
     @pytest.fixture
     def connection_settings(self, server_name: str) -> ConnectionSettings:
@@ -761,7 +761,7 @@ class TestFrontendRunner:
                 runner._send_request("GET", "/path")
 
             # THEN
-            mock_http_connection.assert_called_once_with("127.0.0.1:1234", timeout=3)
+            mock_http_connection.assert_called_once_with("127.0.0.1:1234/id", timeout=3)
             mock_http_connection.return_value.close.assert_called_once()
 
         @patch.object(frontend_runner.http_client.HTTPConnection, "request")

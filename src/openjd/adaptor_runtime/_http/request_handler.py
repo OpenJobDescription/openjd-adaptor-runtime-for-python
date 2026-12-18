@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from http import HTTPStatus, server
 from typing import Callable, Iterator, Type
 
+from ...adaptor_runtime_client.connection import SERVER_ID_HEADER
+
 _logger = logging.getLogger(__name__)
 
 
@@ -68,11 +70,22 @@ class RequestHandler(server.BaseHTTPRequestHandler):
         handler = self._handlers.get(parsed_path.path, self._DEFAULT_HANDLER)
         self._do_request(handler.put)
 
+    def log_message(self, format: str, *args) -> None:
+        # The base class writes an access log line for every request to stderr.
+        _logger.debug(f"{self.address_string()} - {format % args}")
+
     def _do_request(self, func: Callable[[], HTTPResponse]) -> None:
         rejection = self._rejection_reason()
         if rejection:
             _logger.warning(f"Rejected request: {rejection}")
             self._respond(HTTPResponse(HTTPStatus.FORBIDDEN))
+            return
+
+        if self.headers.get(SERVER_ID_HEADER) != getattr(self.server, "server_id", None):
+            _logger.warning("Rejected request for another server")
+            self._respond(
+                HTTPResponse(HTTPStatus.MISDIRECTED_REQUEST, "This request is for another server.")
+            )
             return
 
         try:

@@ -3,8 +3,10 @@
 import json
 import os
 import socketserver
+import threading
 from http import HTTPStatus
 from threading import Event
+from typing import Generator
 from unittest.mock import MagicMock, PropertyMock, patch
 
 import pytest
@@ -31,6 +33,7 @@ from openjd.adaptor_runtime._background.server_response import (
 )
 from openjd.adaptor_runtime._background.log_buffers import InMemoryLogBuffer
 from openjd.adaptor_runtime._background.model import AdaptorState, BufferedOutput
+from openjd.adaptor_runtime_client.connection import http_connection
 
 
 @pytest.fixture
@@ -795,3 +798,62 @@ class TestCancelHandler:
         # THEN
         assert result.status == HTTPStatus.OK
         assert result.body == "No action required"
+
+
+class TestRequestOrdering:
+    """
+    Tests that PUT requests, which change the adaptor's state, are handled one at a time while GET
+    requests are not held up.
+    """
+
+    @pytest.fixture
+    def server(self) -> Generator[BackgroundHTTPServer, None, None]:
+        adaptor_runner = MagicMock(spec=AdaptorRunner)
+        adaptor_runner.state = AdaptorState.NOT_STARTED
+        server = BackgroundHTTPServer(adaptor_runner, Event())
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            yield server
+        finally:
+            server.shutdown()
+            thread.join()
+
+    def _send(self, server: BackgroundHTTPServer, method: str, path: str) -> int:
+        conn = http_connection(server.server_path, timeout=5)
+        conn.request(method, path)
+        status = conn.getresponse().status
+        conn.close()
+        return status
+
+    def test_put_waits_for_put_in_progress(self, server: BackgroundHTTPServer) -> None:
+        # GIVEN
+        statuses: list[int] = []
+        server._put_lock.acquire()  # A PUT is in progress
+        try:
+            cancel = threading.Thread(
+                target=lambda: statuses.append(self._send(server, "PUT", "/cancel"))
+            )
+            cancel.start()
+
+            # WHEN
+            cancel.join(timeout=0.5)
+
+            # THEN
+            assert cancel.is_alive(), "PUT /cancel did not wait for the PUT in progress"
+        finally:
+            server._put_lock.release()
+        cancel.join(timeout=5)
+        assert statuses == [HTTPStatus.OK]
+
+    def test_get_does_not_wait_for_put_in_progress(self, server: BackgroundHTTPServer) -> None:
+        # GIVEN
+        server._put_lock.acquire()  # A PUT is in progress
+        try:
+            # WHEN
+            status = self._send(server, "GET", "/heartbeat")
+
+            # THEN
+            assert status == HTTPStatus.OK
+        finally:
+            server._put_lock.release()

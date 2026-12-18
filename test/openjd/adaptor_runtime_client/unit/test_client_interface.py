@@ -73,7 +73,7 @@ class TestClientInterface:
         mocked_response.length = len(mocked_response.read.return_value)
         mocked_HTTPConnection_getresponse.return_value = mocked_response
 
-        dcc_client = FakeClient("127.0.0.1:1234")
+        dcc_client = FakeClient("127.0.0.1:1234/id")
 
         # WHEN
         mapped = dcc_client.map_path(original_path)
@@ -129,7 +129,7 @@ class TestClientInterface:
         mocked_response.length = len(mocked_response.read.return_value)
         mocked_HTTPConnection_getresponse.return_value = mocked_response
 
-        dcc_client = FakeClient("127.0.0.1:1234")
+        dcc_client = FakeClient("127.0.0.1:1234/id")
 
         # WHEN
         expected = dcc_client.path_mapping_rules()
@@ -168,7 +168,7 @@ class TestClientInterface:
         mock_response.status = HTTPStatus.OK
         mock_response.read.return_value = "bad json".encode("utf-8")
         mock_getresponse.return_value = mock_response
-        client = FakeClient("127.0.0.1:1234")
+        client = FakeClient("127.0.0.1:1234/id")
 
         # WHEN
         with pytest.raises(RuntimeError) as raised_err:
@@ -199,7 +199,7 @@ class TestClientInterface:
         mock_response.status = HTTPStatus.OK
         mock_response.read.return_value = json.dumps(response_val).encode("utf-8")
         mock_getresponse.return_value = mock_response
-        client = FakeClient("127.0.0.1:1234")
+        client = FakeClient("127.0.0.1:1234/id")
 
         # WHEN
         with pytest.raises(RuntimeError) as raised_err:
@@ -231,7 +231,7 @@ class TestClientInterface:
         mock_response.status = HTTPStatus.OK
         mock_response.read.return_value = json.dumps(response_val).encode("utf-8")
         mock_getresponse.return_value = mock_response
-        client = FakeClient("127.0.0.1:1234")
+        client = FakeClient("127.0.0.1:1234/id")
 
         # WHEN
         with pytest.raises(RuntimeError) as raised_err:
@@ -266,7 +266,7 @@ class TestClientInterface:
         mocked_response.length = len(mocked_response.read.return_value)
         mocked_HTTPConnection_getresponse.return_value = mocked_response
 
-        dcc_client = FakeClient("127.0.0.1:1234")
+        dcc_client = FakeClient("127.0.0.1:1234/id")
 
         # WHEN
         with pytest.raises(RuntimeError) as exc_info:
@@ -308,7 +308,7 @@ class TestClientInterface:
 
         mocked_HTTPConnection_getresponse.return_value = mocked_response
 
-        server_path = "127.0.0.1:1234"
+        server_path = "127.0.0.1:1234/id"
         dcc_client = FakeClient(server_path)
         assert dcc_client.server_path == server_path
         status, reason, action = dcc_client._request_next_action()
@@ -352,7 +352,7 @@ class TestClientInterface:
     ) -> None:
         # GIVEN
         mocked_HTTPConnection_getresponse.return_value.length = None
-        dcc_client = FakeClient("127.0.0.1:1234")
+        dcc_client = FakeClient("127.0.0.1:1234/id")
 
         # WHEN
         dcc_client._request_next_action()
@@ -363,7 +363,7 @@ class TestClientInterface:
     @mock.patch.object(http_client_interface._signal, "signal")
     def test_registers_shutdown_signal(self, mocked_signal: mock.Mock) -> None:
         # WHEN
-        dcc_client = FakeClient("127.0.0.1:1234")
+        dcc_client = FakeClient("127.0.0.1:1234/id")
 
         # THEN
         expected = signal.SIGBREAK if OSName.is_windows() else signal.SIGTERM  # type: ignore[attr-defined]
@@ -377,16 +377,16 @@ class TestClientInterface:
         )
 
         # WHEN
-        dcc_client = FakeClient("127.0.0.1:1234")
+        dcc_client = FakeClient("127.0.0.1:1234/id")
 
         # THEN
-        assert dcc_client.server_path == "127.0.0.1:1234"
+        assert dcc_client.server_path == "127.0.0.1:1234/id"
         mocked_signal.assert_called_once()
 
     @mock.patch.object(http_client_interface._signal, "signal")
     def test_does_not_register_signal_off_main_thread(self, mocked_signal: mock.Mock) -> None:
         # WHEN
-        thread = threading.Thread(target=FakeClient, args=("127.0.0.1:1234",))
+        thread = threading.Thread(target=FakeClient, args=("127.0.0.1:1234/id",))
         thread.start()
         thread.join()
 
@@ -397,21 +397,21 @@ class TestClientInterface:
         # WHEN
         with pytest.warns(DeprecationWarning):
             client = _ClientInterface.__new__(FakeClient)
-            _ClientInterface.__init__(client, None, socket_path="127.0.0.1:1234")  # type: ignore[arg-type]
+            _ClientInterface.__init__(client, None, socket_path="127.0.0.1:1234/id")  # type: ignore[arg-type]
 
         # THEN
-        assert client.server_path == "127.0.0.1:1234"
+        assert client.server_path == "127.0.0.1:1234/id"
         with pytest.warns(DeprecationWarning):
-            assert client.socket_path == "127.0.0.1:1234"  # type: ignore[attr-defined]
+            assert client.socket_path == "127.0.0.1:1234/id"  # type: ignore[attr-defined]
         with pytest.warns(DeprecationWarning):
-            client.socket_path = "127.0.0.1:1"  # type: ignore[attr-defined]
-        assert client.server_path == "127.0.0.1:1"
+            client.socket_path = "127.0.0.1:1/id"  # type: ignore[attr-defined]
+        assert client.server_path == "127.0.0.1:1/id"
 
     def test_rejects_both_server_path_and_socket_path(self) -> None:
         # WHEN
         with pytest.warns(DeprecationWarning), pytest.raises(ValueError):
             _ClientInterface.__init__(
-                _ClientInterface.__new__(FakeClient), "127.0.0.1:1", socket_path="127.0.0.1:2"
+                _ClientInterface.__new__(FakeClient), "127.0.0.1:1/id", socket_path="127.0.0.1:2/id"
             )
 
 
@@ -431,7 +431,7 @@ class TestPerformAction:
                 (200, "OK", a2),
             ],
         ):
-            dcc_client = FakeClient("127.0.0.1:1234")
+            dcc_client = FakeClient("127.0.0.1:1234/id")
             dcc_client.poll()
 
             mocked_perform_action.assert_has_calls([mock.call(a1), mock.call(a2)])
@@ -445,14 +445,14 @@ class TestPerformAction:
         a1 = _Action("hello_world", {"arg1": "Hello!", "arg2": "How are you?"})
 
         with mock.patch.object(FakeClient, "hello_world") as mocked_hello_world:
-            dcc_client = FakeClient("127.0.0.1:1234")
+            dcc_client = FakeClient("127.0.0.1:1234/id")
             dcc_client._perform_action(a1)
 
         mocked_hello_world.assert_called_once_with(a1.args)
 
     def test_perform_nonvalid_action(self, capsys: _CaptureFixture) -> None:
         a2 = _Action("nonvalid")
-        dcc_client = FakeClient("127.0.0.1:1234")
+        dcc_client = FakeClient("127.0.0.1:1234/id")
         dcc_client._perform_action(a2)
 
         assert (

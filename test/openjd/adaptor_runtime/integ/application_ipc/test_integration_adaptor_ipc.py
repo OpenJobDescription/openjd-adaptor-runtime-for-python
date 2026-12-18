@@ -14,6 +14,7 @@ from openjd.adaptor_runtime.adaptors import Adaptor, SemanticVersion
 from openjd.adaptor_runtime.application_ipc import ActionsQueue as _ActionsQueue
 from .fake_app_client import FakeAppClient as _FakeAppClient
 from openjd.adaptor_runtime.application_ipc import AdaptorServer as _AdaptorServer
+from openjd.adaptor_runtime_client.connection import http_connection as _http_connection
 
 
 @pytest.fixture
@@ -208,8 +209,7 @@ class TestAdaptorIPC:
     def _request(
         test_server: _AdaptorServer, method: str, path: str, headers: Dict[str, str] = {}
     ) -> _http_client.HTTPResponse:
-        host, port = test_server.server_path.rsplit(":", 1)
-        conn = _http_client.HTTPConnection(host, int(port), timeout=5)
+        conn = _http_connection(test_server.server_path, timeout=5)
         conn.request(method, path, headers=headers)
         response = conn.getresponse()
         response.read()
@@ -218,9 +218,8 @@ class TestAdaptorIPC:
 
     def test_server_listens_on_loopback(self, running_server: _AdaptorServer):
         # THEN
-        host, port = running_server.server_path.rsplit(":", 1)
-        assert host == "127.0.0.1"
-        assert int(port) == running_server.server_address[1]
+        port = running_server.server_address[1]
+        assert running_server.server_path == f"127.0.0.1:{port}/{running_server.server_id}"
 
     def test_adaptor_ipc_with_incorrect_request_path(self, running_server: _AdaptorServer):
         # WHEN
@@ -238,8 +237,7 @@ class TestAdaptorIPC:
 
     def test_error_response_has_its_body(self, running_server: _AdaptorServer):
         # GIVEN
-        host, port = running_server.server_path.rsplit(":", 1)
-        conn = _http_client.HTTPConnection(host, int(port), timeout=5)
+        conn = _http_connection(running_server.server_path, timeout=5)
 
         # WHEN
         conn.request("GET", "/path_mapping")

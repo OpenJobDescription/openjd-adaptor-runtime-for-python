@@ -11,6 +11,7 @@ from openjd.adaptor_runtime._http.request_handler import (
     HTTPResponse,
     RequestHandler,
 )
+from openjd.adaptor_runtime_client.connection import SERVER_ID_HEADER
 
 
 @pytest.fixture
@@ -19,7 +20,8 @@ def fake_request_handler() -> BackgroundRequestHandler:
         path: str = "/fake"
 
         def __init__(self) -> None:
-            pass
+            self.headers = _headers(**{SERVER_ID_HEADER: "id"})
+            self.server = MagicMock(server_id="id")
 
         def _rejection_reason(self) -> None:
             return None
@@ -213,10 +215,16 @@ class TestDoRequest:
     Tests for the RequestHandler._do_request() method
     """
 
-    def test_does_request_when_not_rejected(self) -> None:
-        # GIVEN
+    @pytest.fixture
+    def mock_handler(self) -> MagicMock:
         mock_handler = MagicMock(spec=RequestHandler)
         mock_handler._rejection_reason.return_value = None
+        mock_handler.headers = _headers(**{SERVER_ID_HEADER: "id"})
+        mock_handler.server = MagicMock(server_id="id")
+        return mock_handler
+
+    def test_does_request_when_not_rejected(self, mock_handler: MagicMock) -> None:
+        # GIVEN
         mock_func = Mock()
 
         # WHEN
@@ -227,9 +235,10 @@ class TestDoRequest:
         mock_func.assert_called_once()
         mock_handler._respond.assert_called_once_with(mock_func.return_value)
 
-    def test_responds_with_forbidden_when_rejected(self, caplog: pytest.LogCaptureFixture):
+    def test_responds_with_forbidden_when_rejected(
+        self, mock_handler: MagicMock, caplog: pytest.LogCaptureFixture
+    ):
         # GIVEN
-        mock_handler = MagicMock(spec=RequestHandler)
         mock_handler._rejection_reason.return_value = "it is from a browser"
         mock_func = Mock()
 
@@ -240,3 +249,23 @@ class TestDoRequest:
         mock_func.assert_not_called()
         assert "Rejected request: it is from a browser" in caplog.text
         mock_handler._respond.assert_called_once_with(HTTPResponse(HTTPStatus.FORBIDDEN))
+
+    @pytest.mark.parametrize("server_id", [None, "other"])
+    def test_responds_with_misdirected_for_another_server(
+        self, mock_handler: MagicMock, server_id: str | None, caplog: pytest.LogCaptureFixture
+    ):
+        # GIVEN
+        mock_handler.headers = (
+            _headers() if server_id is None else _headers(**{SERVER_ID_HEADER: server_id})
+        )
+        mock_func = Mock()
+
+        # WHEN
+        RequestHandler._do_request(mock_handler, mock_func)
+
+        # THEN
+        mock_func.assert_not_called()
+        assert "Rejected request for another server" in caplog.text
+        mock_handler._respond.assert_called_once_with(
+            HTTPResponse(HTTPStatus.MISDIRECTED_REQUEST, "This request is for another server.")
+        )

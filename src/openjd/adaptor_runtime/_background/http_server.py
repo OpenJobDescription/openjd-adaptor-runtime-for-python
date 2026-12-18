@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import socketserver
-from threading import Event
+from threading import Event, Lock
 from .server_response import ServerResponseGenerator, AsyncFutureRunner
 from ..adaptors import AdaptorRunner
 from .._http import HTTPResponse, LoopbackHTTPServer, RequestHandler, ResourceRequestHandler
@@ -33,6 +33,9 @@ class BackgroundHTTPServer(LoopbackHTTPServer):
         self._shutdown_event = shutdown_event
         self._future_runner = AsyncFutureRunner()
         self._log_buffer = log_buffer
+        # Held while a PUT request is handled, so that state changes such as /run and /cancel are
+        # handled one at a time and in order.
+        self._put_lock = Lock()
 
 
 class BackgroundRequestHandler(RequestHandler):
@@ -56,6 +59,10 @@ class BackgroundRequestHandler(RequestHandler):
             server,
             BackgroundResourceRequestHandler,
         )
+
+    def do_PUT(self) -> None:
+        with self.server._put_lock:  # type: ignore[attr-defined]
+            super().do_PUT()
 
 
 class BackgroundResourceRequestHandler(ResourceRequestHandler):
