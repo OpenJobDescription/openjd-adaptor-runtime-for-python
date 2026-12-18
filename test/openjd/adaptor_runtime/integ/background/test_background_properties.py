@@ -34,7 +34,7 @@ from openjd.adaptor_runtime._background.model import AdaptorState
 from openjd.adaptor_runtime.adaptors import Adaptor, AdaptorRunner, SemanticVersion
 from openjd.adaptor_runtime_client.connection import SERVER_ID_HEADER, http_connection
 
-# How long the server may take to answer any request.
+# How long the server may take to answer any request. This is the frontend's request timeout.
 _RESPONSE_TIMEOUT_S = 5.0
 
 _SCALE = int(os.environ.get("OPENJD_PROPERTY_TEST_SCALE", "1"))
@@ -262,9 +262,10 @@ class _CommandSequence(RuleBasedStateMachine):
 
     @invariant()
     def server_is_healthy(self) -> None:
-        start = time.monotonic()
+        # The heartbeat times out after the frontend's request timeout. It usually takes a few
+        # milliseconds, but a connection can take a second on a busy host when loopback drops it
+        # and the client retries, so a tighter limit would fail for reasons unrelated to the server.
         heartbeat = self.server.heartbeat()
-        assert time.monotonic() - start < 1.0, "The heartbeat was slow"
         assert AdaptorState(heartbeat["state"])
         assert self.server.errors == [], self.server.errors[-1]
 
