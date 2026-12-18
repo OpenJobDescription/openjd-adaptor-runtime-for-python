@@ -49,6 +49,15 @@ This library requires:
 1. Python 3.10 or higher; and
 2. Linux, MacOS, or Windows operating system.
 
+## Interprocess Communication
+
+The processes of an adaptor talk to each other over HTTP on the IPv4 loopback address (`127.0.0.1`),
+on a port that the operating system picks. This covers the adaptor and the client code it runs inside
+the application, and the frontend and backend processes in background mode.
+
+The trust boundary for these processes is the host. Any process on the host can connect to these
+servers, whichever user it runs as. Requests that come from a web browser are rejected.
+
 ## Versioning
 
 This package's version follows [Semantic Versioning 2.0](https://semver.org/), but is still considered to be in its

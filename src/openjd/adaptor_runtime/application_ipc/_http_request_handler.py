@@ -26,7 +26,7 @@ class AdaptorHTTPRequestHandler(RequestHandler):
     def __init__(
         self,
         request: bytes,
-        client_address: str,
+        client_address: tuple[str, int],
         server: AdaptorServer,
     ) -> None:
         super().__init__(request, client_address, server, AdaptorResourceRequestHandler)
@@ -51,7 +51,10 @@ class AdaptorResourceRequestHandler(ResourceRequestHandler):
         """
         if not hasattr(self, "_server_response"):
             self._server_response = AdaptorServerResponseGenerator(
-                self.server, HTTPResponse, self.query_string_params
+                self.server,
+                HTTPResponse,
+                self.query_string_params,
+                client_connected=self.handler.client_connected,
             )
         return self._server_response
 

@@ -1,21 +1,12 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 
-import os
-
 from .action import Action
 from .base_client_interface import (
     PathMappingRule,
 )
+from .http_client_interface import HTTPClientInterface
 
-if os.name == "posix":
-    from .posix_client_interface import HTTPClientInterface as ClientInterface
+# ClientInterface is the name adaptors use. HTTPClientInterface is kept for backward compatibility.
+ClientInterface = HTTPClientInterface
 
-    # This is just for backward compatible
-    from .posix_client_interface import HTTPClientInterface
-
-    __all__ = ["Action", "PathMappingRule", "HTTPClientInterface", "ClientInterface"]
-
-else:
-    from .win_client_interface import WinClientInterface as ClientInterface  # type: ignore
-
-    __all__ = ["Action", "PathMappingRule", "ClientInterface"]
+__all__ = ["Action", "PathMappingRule", "HTTPClientInterface", "ClientInterface"]

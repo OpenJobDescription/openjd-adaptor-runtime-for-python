@@ -6,6 +6,7 @@ import json
 import os
 import pathlib
 import re
+import socket
 import sys
 import time
 from http import HTTPStatus
@@ -17,15 +18,15 @@ import psutil
 import pytest
 
 import openjd.adaptor_runtime._entrypoint as runtime_entrypoint
+from openjd.adaptor_runtime.adaptors import AdaptorState
+from openjd.adaptor_runtime_client.connection import http_connection
 from openjd.adaptor_runtime._background.frontend_runner import (
     FrontendRunner,
     HTTPError,
 )
 from openjd.adaptor_runtime._background.loaders import (
-    ConnectionSettingsLoadingError,
     ConnectionSettingsFileLoader,
 )
-from openjd.adaptor_runtime._osname import OSName
 
 mod_path = (Path(__file__).parent.parent).resolve()
 sys.path.append(str(mod_path))
@@ -62,15 +63,6 @@ class TestDaemonMode:
     def connection_file_path(self, tmp_path: pathlib.Path) -> pathlib.Path:
         connection_dir = os.path.join(tmp_path.absolute(), "connection_dir")
         os.mkdir(connection_dir)
-        if OSName.is_windows():
-            # In Windows, to prevent false positives in tests, it's crucial to remove the "Delete subfolders and files"
-            # permission from the parent folder. This step ensures that files cannot be deleted without explicit delete
-            # permissions, addressing an edge case where the same user owns both the parent folder and the file,
-            # bypassing delete permissions. `set_file_permissions_in_windows` will restrict the permission to read,
-            # write, delete current folder, which meets the requirement.
-            from openjd.adaptor_runtime._utils._secure_open import set_file_permissions_in_windows
-
-            set_file_permissions_in_windows(connection_dir)
         return pathlib.Path(connection_dir) / "connection.json"
 
     @pytest.fixture
@@ -98,22 +90,6 @@ class TestDaemonMode:
         except psutil.NoSuchProcess:
             pass  # Already stopped
 
-        # We don't need to call the `remove` for the NamedPipe server.
-        # NamedPipe servers are managed by Named Pipe File System it is not a regular file.
-        # Once all handles are closed, the system automatically cleans up the named pipe.
-        if OSName.is_posix():
-            try:
-                conn_settings = ConnectionSettingsFileLoader(connection_file_path).load()
-            except ConnectionSettingsLoadingError as e:
-                print(
-                    f"Failed to load connection settings, socket file cleanup will be skipped: {e}"
-                )
-            else:
-                try:
-                    os.remove(conn_settings.socket)
-                except FileNotFoundError:
-                    pass  # Already deleted
-
     def test_init(
         self,
         initialized_setup: tuple[FrontendRunner, psutil.Process],
@@ -126,33 +102,14 @@ class TestDaemonMode:
         assert os.path.exists(connection_file_path)
 
         connection_settings = ConnectionSettingsFileLoader(connection_file_path).load()
-
-        if OSName.is_windows():
-            import pywintypes
-            import win32file
-
-            try:
-                handle = win32file.CreateFile(
-                    connection_settings.socket,
-                    win32file.GENERIC_READ,
-                    0,  # No sharing
-                    None,  # Default security
-                    win32file.OPEN_EXISTING,
-                    0,  # Default attributes
-                    None,  # No template file
-                )
-                win32file.CloseHandle(handle)
-            except pywintypes.error as e:
-                # If an error occurred, it means the pipe does not exist
-                assert False, f"Named pipe is not created successfully. Fail to connect to it: {e}"
-
-        else:
-            assert any(
-                [
-                    conn.laddr == connection_settings.socket
-                    for conn in backend_proc.connections(kind="unix")
-                ]
-            )
+        host, port = _host_and_port(connection_settings.socket)
+        assert host == "127.0.0.1"
+        # On Windows, a virtual environment's python.exe runs the interpreter in a child process.
+        assert any(
+            conn.laddr == (host, port) and conn.status == psutil.CONN_LISTEN
+            for proc in [backend_proc, *backend_proc.children(recursive=True)]
+            for conn in proc.net_connections(kind="tcp4")
+        )
 
     def test_shutdown(
         self,
@@ -167,16 +124,14 @@ class TestDaemonMode:
         frontend.shutdown()
 
         # THEN
-        assert all(
-            [
-                _wait_for_file_deletion(p, timeout_s=1)
-                for p in [str(connection_file_path), conn_settings.socket]
-            ]
-        )
+        assert _wait_for_file_deletion(str(connection_file_path), timeout_s=1)
 
         # "Assert" the process exits after requesting shutdown.
         # The "assertion" fails if we time out waiting.
         backend_proc.wait(timeout=1)
+
+        with pytest.raises(ConnectionRefusedError):
+            socket.create_connection(_host_and_port(conn_settings.socket), timeout=5).close()
 
     def test_start(
         self,
@@ -192,37 +147,33 @@ class TestDaemonMode:
         # THEN
         assert "on_start" in caplog.text
 
-    @pytest.mark.skipif(not OSName.is_windows(), reason="Windows named pipe test")
-    def test_incorrect_request_path_in_windows(
+    def test_unknown_request_path(
         self,
         initialized_setup: tuple[FrontendRunner, psutil.Process],
-        caplog: pytest.LogCaptureFixture,
     ) -> None:
         # GIVEN
         frontend, _ = initialized_setup
 
         # WHEN
-        with pytest.raises(
-            HTTPError,
-            match="Received unexpected HTTP status code 404: Incorrect request path None.",
-        ):
-            frontend._send_request("GET", "None")
+        with pytest.raises(HTTPError) as raised_err:
+            frontend._send_request("GET", "/unknown")
 
-    @pytest.mark.skipif(not OSName.is_windows(), reason="Windows named pipe test")
-    def test_incorrect_request_method_in_windows(
+        # THEN
+        assert raised_err.value.response.status == HTTPStatus.NOT_IMPLEMENTED
+
+    def test_unknown_request_method(
         self,
         initialized_setup: tuple[FrontendRunner, psutil.Process],
-        caplog: pytest.LogCaptureFixture,
     ) -> None:
         # GIVEN
         frontend, _ = initialized_setup
 
         # WHEN
-        with pytest.raises(
-            HTTPError,
-            match="Received unexpected HTTP status code 405: Incorrect request method none for the path /start.",
-        ):
-            frontend._send_request("none", "/start")  # type: ignore
+        with pytest.raises(HTTPError) as raised_err:
+            frontend._send_request("POST", "/start")
+
+        # THEN
+        assert raised_err.value.response.status == HTTPStatus.NOT_IMPLEMENTED
 
     @pytest.mark.parametrize(
         argnames=["run_data"],
@@ -272,21 +223,47 @@ class TestDaemonMode:
 
         # WHEN
         new_response = frontend._heartbeat(response.output.id)
-        # In Windows, we need to shut down the namedpipe client,
-        # or the connection of the NamedPipe server remains open
-        if OSName.is_windows():
-            frontend.shutdown()
+
         # THEN
         assert f"Received ACK for chunk: {response.output.id}" in new_response.output.output
 
-    class TestAuthentication:
+    class TestBrowserRequests:
         """
-        Tests for background mode authentication.
-
-        Tests that require another OS user are in the Adaptor Runtime pipeline.
+        Tests that the backend rejects requests that come from a web browser.
         """
 
-        def test_accepts_same_uid_process(
+        @pytest.mark.parametrize(
+            "headers",
+            [
+                pytest.param({"Origin": "https://example.com"}, id="origin"),
+                pytest.param({"Sec-Fetch-Mode": "no-cors"}, id="sec-fetch"),
+                pytest.param({"Host": "attacker.example"}, id="rebound-host"),
+            ],
+        )
+        def test_rejects_browser_request(
+            self,
+            initialized_setup: tuple[FrontendRunner, psutil.Process],
+            connection_file_path: pathlib.Path,
+            headers: dict[str, str],
+        ) -> None:
+            # GIVEN
+            frontend, _ = initialized_setup
+            server_path = ConnectionSettingsFileLoader(connection_file_path).load().socket
+            conn = http_connection(server_path, timeout=5)
+
+            # WHEN
+            conn.request("PUT", "/start", headers=headers)
+            response = conn.getresponse()
+            conn.close()
+
+            # THEN
+            assert response.status == HTTPStatus.FORBIDDEN
+            # The rejected request did not start the adaptor, and the frontend still works.
+            heartbeat = frontend._heartbeat()
+            assert heartbeat.state == AdaptorState.NOT_STARTED
+            assert "on_start" not in heartbeat.output.output
+
+        def test_accepts_frontend_request(
             self, initialized_setup: tuple[FrontendRunner, psutil.Process]
         ) -> None:
             # GIVEN
@@ -296,14 +273,12 @@ class TestDaemonMode:
             try:
                 frontend._heartbeat()
             except HTTPError as e:
-                if e.response.status == HTTPStatus.UNAUTHORIZED:  # type: ignore[union-attr]
-                    pytest.fail("Request failed authentication when it should have succeeded")
-                else:
-                    pytest.fail(f"Request failed with an unexpected status code: {e}")
-            else:
-                # THEN
-                # Heartbeat request went through, so auth succeeded
-                pass
+                pytest.fail(f"Request failed with an unexpected status code: {e}")
+
+
+def _host_and_port(server_path: str) -> tuple[str, int]:
+    host, port = server_path.partition("/")[0].rsplit(":", 1)
+    return host, int(port)
 
 
 def _wait_for_file_deletion(path: str, timeout_s: float) -> bool:

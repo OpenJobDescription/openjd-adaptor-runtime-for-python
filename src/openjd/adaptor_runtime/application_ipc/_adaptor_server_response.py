@@ -6,14 +6,13 @@ import json
 import sys
 from http import HTTPStatus
 from time import sleep
-from typing import TYPE_CHECKING, Callable, Dict, Any, Optional, Union
+from typing import TYPE_CHECKING, Callable, Dict, Any, Optional
 
 from .._http import HTTPResponse
 
 if TYPE_CHECKING:  # pragma: no cover because pytest will think we should test for this.
     from openjd.adaptor_runtime_client import Action
     from ._adaptor_server import AdaptorServer
-    from ._win_adaptor_server import WinAdaptorServer
 
 
 class AdaptorServerResponseGenerator:
@@ -24,24 +23,24 @@ class AdaptorServerResponseGenerator:
 
     def __init__(
         self,
-        server: Union[AdaptorServer, WinAdaptorServer],
+        server: AdaptorServer,
         response_fn: Callable,
         query_string_params: Dict[str, Any],
+        client_connected: Callable[[], bool] = lambda: True,
     ) -> None:
         """
         Response generator
 
         Args:
-            server: The server used for communication. For Linux, this will
-                be a AdaptorServer instance.
+            server: The server used for communication.
             response_fn: The function used to return the result to the client.
-                For Linux, this will be an HTTPResponse instance.
             query_string_params: The request parameters sent by the client.
-                For Linux, these will be extracted from the URL.
+            client_connected: Returns whether the client is still connected.
         """
         self.server = server
         self.response_method = response_fn
         self.query_string_params = query_string_params
+        self.client_connected = client_connected
 
     def generate_path_mapping_get_response(self) -> HTTPResponse:
         """
@@ -86,13 +85,20 @@ class AdaptorServerResponseGenerator:
         Returns:
             HTTPResponse: A body and response code to send to the DCC Client
         """
-        action = self._dequeue_action()
-
         # We are going to wait until we have an action in the queue. This
-        # could happen between tasks.
-        while action is None:
-            sleep(0.01)
+        # could happen between tasks. Stop waiting if no one will receive the action, so that
+        # it stays in the queue for the next client.
+        while True:
+            if self.server.closing.is_set():
+                return self.response_method(
+                    HTTPStatus.SERVICE_UNAVAILABLE, "The server is shutting down."
+                )
+            if not self.client_connected():
+                return self.response_method(HTTPStatus.SERVICE_UNAVAILABLE)
             action = self._dequeue_action()
+            if action is not None:
+                break
+            sleep(0.01)
 
         return self.response_method(HTTPStatus.OK, str(action))
 

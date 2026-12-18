@@ -3,42 +3,45 @@
 from __future__ import annotations
 
 import abc
-import ctypes
 import logging
-import os
+import select
 import socket
 import socketserver
 import urllib.parse as urllib_parse
 from dataclasses import dataclass
 from http import HTTPStatus, server
-from typing import Any, Callable, Iterator, Type
+from typing import Callable, Iterator, Type
 
-from .._osname import OSName
-from .exceptions import UnsupportedPlatformException
+from ...adaptor_runtime_client.connection import SERVER_ID_HEADER
 
 _logger = logging.getLogger(__name__)
 
 
 class RequestHandler(server.BaseHTTPRequestHandler):
     """
-    Class that handles HTTP requests to a HTTPServer.
+    Class that handles HTTP requests to a LoopbackHTTPServer.
 
-    Note: The "server" argument passed to this class must listen for requests using UNIX domain
-    sockets.
+    Requests that come from a web browser are rejected, so that a web page cannot reach the server
+    through the loopback address. Any other process on the host can send requests. Browsers that send
+    neither Origin nor Sec-Fetch-* headers (such as Safari before 16.4) are only stopped by the Host
+    check when the page uses a host name other than the loopback address.
     """
+
+    # Headers that browsers add to requests and other HTTP clients don't.
+    _BROWSER_HEADERS = ("Origin", "Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest")
+
+    # Seconds to wait on a connection that stops sending, so it can't hold up the server.
+    timeout = 10
 
     _DEFAULT_HANDLER: ResourceRequestHandler
     _HANDLER_TYPE: Type[ResourceRequestHandler]
 
     _handlers: dict[str, ResourceRequestHandler]
 
-    # Socket variable set in parent class StreamRequestHandler.setup()
-    connection: socket.socket
-
     def __init__(
         self,
         request: bytes,
-        client_address: str,
+        client_address: tuple[str, int],
         server: socketserver.BaseServer,
         handler_type: Type[ResourceRequestHandler],
     ) -> None:
@@ -59,10 +62,6 @@ class RequestHandler(server.BaseHTTPRequestHandler):
         }
         super().__init__(request, client_address, server)  # type: ignore
 
-    def address_string(self) -> str:
-        # Parent class assumes this is a tuple of (address, port)
-        return self.client_address  # type: ignore
-
     def do_GET(self) -> None:  # pragma: no cover
         parsed_path = urllib_parse.urlparse(self.path)
         handler = self._handlers.get(parsed_path.path, self._DEFAULT_HANDLER)
@@ -73,20 +72,24 @@ class RequestHandler(server.BaseHTTPRequestHandler):
         handler = self._handlers.get(parsed_path.path, self._DEFAULT_HANDLER)
         self._do_request(handler.put)
 
+    def log_message(self, format: str, *args) -> None:
+        # The base class writes an access log line for every request to stderr.
+        _logger.debug(f"{self.address_string()} - {format % args}")
+
     def _do_request(self, func: Callable[[], HTTPResponse]) -> None:
-        # First, authenticate the connecting peer
-        try:
-            authenticated = self._authenticate()
-        except UnsupportedPlatformException as e:
-            _logger.error(e)
-            self._respond(HTTPResponse(HTTPStatus.INTERNAL_SERVER_ERROR))
+        rejection = self._rejection_reason()
+        if rejection:
+            _logger.warning(f"Rejected request: {rejection}")
+            self._respond(HTTPResponse(HTTPStatus.FORBIDDEN))
             return
 
-        if not authenticated:
-            self._respond(HTTPResponse(HTTPStatus.UNAUTHORIZED))
+        if self.headers.get(SERVER_ID_HEADER) != getattr(self.server, "server_id", None):
+            _logger.warning("Rejected request for another server")
+            self._respond(
+                HTTPResponse(HTTPStatus.MISDIRECTED_REQUEST, "This request is for another server.")
+            )
             return
 
-        # Handle the request
         try:
             response = func()
         except Exception as e:
@@ -95,11 +98,37 @@ class RequestHandler(server.BaseHTTPRequestHandler):
 
         self._respond(response)
 
+    def _rejection_reason(self) -> str | None:
+        """Returns why the request must be rejected, or None if it can be handled."""
+        browser_headers = [h for h in self._BROWSER_HEADERS if h in self.headers]
+        if browser_headers:
+            return f"it has browser headers {browser_headers}"
+        # A web page that resolves its own host name to the loopback address still sends its
+        # host name, so this rejects DNS rebinding.
+        # The local end of the connection is the address the client connected to.
+        expected_host = "%s:%d" % self.connection.getsockname()[:2]
+        if self.headers.get("Host") != expected_host:
+            return f"its Host header is not {expected_host}"
+        return None
+
+    def client_connected(self) -> bool:
+        """
+        Returns whether the client is still connected. Only call this while the request is
+        waiting for something to respond with, because the client sends nothing more until then.
+        """
+        try:
+            if not select.select([self.connection], [], [], 0)[0]:
+                return True
+            # The connection is readable but the client sends nothing more, so it has closed.
+            return self.connection.recv(1, socket.MSG_PEEK) != b""
+        except ValueError:  # pragma: no cover
+            # select() can't check file descriptors above FD_SETSIZE, so assume the client waits.
+            return True
+        except OSError:
+            return False
+
     def _respond(self, response: HTTPResponse) -> None:
-        if response.status < 400:
-            self.send_response(response.status)
-        else:
-            self.send_error(response.status)
+        self.send_response(response.status)
         path_to_log = self.path.replace("\r\n", "").replace("\n", "")
         _logger.debug(f"Sending status code {response.status} for request to {path_to_log}")
 
@@ -109,82 +138,8 @@ class RequestHandler(server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
         else:
+            self.send_header("Content-Length", "0")
             self.end_headers()
-
-    # NOTE: self.connection is set by the base class socketserver.StreamRequestHandler.
-    # This class is instantiated in socketserver.BaseServer.finish_request(), where the socket
-    # returned by socketserver.BaseServer.get_request() is passed as the argument for "request".
-    def _authenticate(self) -> bool:
-        # Verify we have a UNIX socket.
-        if not (
-            isinstance(self.connection, socket.socket)
-            and self.connection.family == socket.AddressFamily.AF_UNIX  # type: ignore[attr-defined]
-        ):
-            raise UnsupportedPlatformException(
-                "Failed to handle request because it was not made through a UNIX socket"
-            )
-
-        peercred_opt_level: Any
-        peercred_opt: Any
-        cred_cls: Any
-        if OSName.is_macos():  # pragma: no cover
-            # SOL_LOCAL is not defined in Python's socket module, need to hardcode it
-            # source: https://github.com/apple-oss-distributions/xnu/blob/1031c584a5e37aff177559b9f69dbd3c8c3fd30a/bsd/sys/un.h#L85
-            peercred_opt_level = 0  # type: ignore[attr-defined]
-            peercred_opt = socket.LOCAL_PEERCRED  # type: ignore[attr-defined]
-            cred_cls = XUCred
-        else:  # pragma: no cover
-            peercred_opt_level = socket.SOL_SOCKET  # type: ignore[attr-defined]
-            peercred_opt = socket.SO_PEERCRED  # type: ignore[attr-defined]
-            cred_cls = UCred
-
-        # Get the credentials of the peer process
-        cred_buffer = self.connection.getsockopt(
-            peercred_opt_level,
-            peercred_opt,
-            socket.CMSG_SPACE(ctypes.sizeof(cred_cls)),  # type: ignore[attr-defined]
-        )
-        peer_cred = cred_cls.from_buffer_copy(cred_buffer)
-
-        # Only allow connections from a process running as the same user
-        return peer_cred.uid == os.getuid()  # type: ignore[attr-defined]
-
-
-class UCred(ctypes.Structure):
-    """
-    Represents the ucred struct returned from the SO_PEERCRED socket option.
-
-    For more info, see SO_PASSCRED in the unix(7) man page
-    """
-
-    _fields_ = [
-        ("pid", ctypes.c_int),
-        ("uid", ctypes.c_int),
-        ("gid", ctypes.c_int),
-    ]
-
-    def __str__(self):  # pragma: no cover
-        return f"pid:{self.pid} uid:{self.uid} gid:{self.gid}"
-
-
-class XUCred(ctypes.Structure):
-    """
-    Represents the xucred struct returned from the LOCAL_PEERCRED socket option.
-
-    For more info, see LOCAL_PEERCRED in the unix(4) man page
-    """
-
-    _fields_ = [
-        ("version", ctypes.c_uint),
-        ("uid", ctypes.c_uint),
-        ("ngroups", ctypes.c_short),
-        # cr_groups is a uint array of NGROUPS elements, which is defined as 16
-        # source:
-        # - https://github.com/apple-oss-distributions/xnu/blob/1031c584a5e37aff177559b9f69dbd3c8c3fd30a/bsd/sys/ucred.h#L207
-        # - https://github.com/apple-oss-distributions/xnu/blob/1031c584a5e37aff177559b9f69dbd3c8c3fd30a/bsd/sys/param.h#L100
-        # - https://github.com/apple-oss-distributions/xnu/blob/1031c584a5e37aff177559b9f69dbd3c8c3fd30a/bsd/sys/syslimits.h#L100
-        ("groups", ctypes.c_uint * 16),
-    ]
 
 
 @dataclass

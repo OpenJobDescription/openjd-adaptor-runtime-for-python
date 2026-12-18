@@ -1,17 +1,19 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 
-from openjd.adaptor_runtime._osname import OSName
-import pytest
-
-if OSName.is_windows():
-    pytest.skip("Posix-specific tests", allow_module_level=True)
-
 import json
 import os
+import select
+import socket
 import socketserver
+import struct
+import threading
+import time
 from http import HTTPStatus
 from threading import Event
+from typing import Generator
 from unittest.mock import MagicMock, PropertyMock, patch
+
+import pytest
 
 
 from openjd.adaptor_runtime._background import server_response, http_server
@@ -35,6 +37,7 @@ from openjd.adaptor_runtime._background.server_response import (
 )
 from openjd.adaptor_runtime._background.log_buffers import InMemoryLogBuffer
 from openjd.adaptor_runtime._background.model import AdaptorState, BufferedOutput
+from openjd.adaptor_runtime_client.connection import SERVER_ID_HEADER, http_connection
 
 
 @pytest.fixture
@@ -164,7 +167,7 @@ class TestBackgroundRequestHandler:
     def test_init_raises_when_server_is_incompatible(self, fake_server: socketserver.BaseServer):
         # WHEN
         with pytest.raises(TypeError) as raised_err:
-            BackgroundRequestHandler("".encode("utf-8"), "", fake_server)
+            BackgroundRequestHandler("".encode("utf-8"), ("", 0), fake_server)
 
         assert raised_err.match(
             f"Received incompatible server class. Expected {BackgroundHTTPServer.__name__}, "
@@ -542,8 +545,9 @@ class TestShutdownHandler:
         # GIVEN
         mock_request_handler = MagicMock()
         mock_server = MagicMock(spec=BackgroundHTTPServer)
-        mock_shutdown_event = MagicMock(spec=Event)
-        mock_server._shutdown_event = mock_shutdown_event
+        mock_shutdown_requested = MagicMock(spec=Event)
+        mock_server._shutdown_requested = mock_shutdown_requested
+        mock_server._shutdown_event = MagicMock(spec=Event)
         mock_request_handler.server = mock_server
         mock_request_handler.headers = {"Content-Length": 0}
         mock_request_handler.path = ""
@@ -553,7 +557,8 @@ class TestShutdownHandler:
         response = handler.put()
 
         # THEN
-        mock_shutdown_event.set.assert_called_once()
+        mock_shutdown_requested.set.assert_called_once()
+        mock_server._shutdown_event.set.assert_not_called()
         assert response.status == HTTPStatus.OK
         assert response.body is None
 
@@ -799,3 +804,171 @@ class TestCancelHandler:
         # THEN
         assert result.status == HTTPStatus.OK
         assert result.body == "No action required"
+
+
+class TestRequestOrdering:
+    """
+    Tests that PUT requests, which change the adaptor's state, are handled one at a time while GET
+    requests are not held up.
+    """
+
+    @pytest.fixture
+    def server(self) -> Generator[BackgroundHTTPServer, None, None]:
+        adaptor_runner = MagicMock(spec=AdaptorRunner)
+        adaptor_runner.state = AdaptorState.NOT_STARTED
+        server = BackgroundHTTPServer(adaptor_runner, Event())
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            yield server
+        finally:
+            server.shutdown()
+            thread.join()
+
+    def _send(self, server: BackgroundHTTPServer, method: str, path: str) -> int:
+        conn = http_connection(server.server_path, timeout=5)
+        conn.request(method, path)
+        status = conn.getresponse().status
+        conn.close()
+        return status
+
+    def test_put_waits_for_put_in_progress(self, server: BackgroundHTTPServer) -> None:
+        # GIVEN
+        statuses: list[int] = []
+        server._put_lock.acquire()  # A PUT is in progress
+        try:
+            cancel = threading.Thread(
+                target=lambda: statuses.append(self._send(server, "PUT", "/cancel"))
+            )
+            cancel.start()
+
+            # WHEN
+            cancel.join(timeout=0.5)
+
+            # THEN
+            assert cancel.is_alive(), "PUT /cancel did not wait for the PUT in progress"
+        finally:
+            server._put_lock.release()
+        cancel.join(timeout=5)
+        assert statuses == [HTTPStatus.OK]
+
+    def test_put_to_unknown_path_is_not_implemented(self, server: BackgroundHTTPServer) -> None:
+        # WHEN
+        status = self._send(server, "PUT", "/unknown")
+
+        # THEN
+        assert status == HTTPStatus.NOT_IMPLEMENTED
+
+    def test_get_does_not_wait_for_put_in_progress(self, server: BackgroundHTTPServer) -> None:
+        # GIVEN
+        server._put_lock.acquire()  # A PUT is in progress
+        try:
+            # WHEN
+            status = self._send(server, "GET", "/heartbeat")
+
+            # THEN
+            assert status == HTTPStatus.OK
+        finally:
+            server._put_lock.release()
+
+    def test_shutdown_is_signaled_after_response_is_sent(self) -> None:
+        # GIVEN
+        adaptor_runner = MagicMock(spec=AdaptorRunner)
+        shutdown_event = MagicMock(spec=Event)
+        server = BackgroundHTTPServer(adaptor_runner, shutdown_event)
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        host, port = server.socket.getsockname()[:2]
+        sock = socket.create_connection((host, port), timeout=5)
+        received_before_signal: list[bytes] = []
+
+        signaled = threading.Event()
+
+        def record_received() -> None:
+            # The handler sends the response on this thread, so if it hasn't sent it yet, nothing
+            # arrives while this waits. The wait covers the time loopback takes to deliver it.
+            ready = select.select([sock], [], [], 1)[0]
+            received_before_signal.append(sock.recv(1024, socket.MSG_PEEK) if ready else b"")
+            signaled.set()
+
+        shutdown_event.set.side_effect = record_received
+        try:
+            # WHEN
+            sock.sendall(
+                (
+                    f"PUT /shutdown HTTP/1.1\r\nHost: {host}:{port}\r\n"
+                    f"{SERVER_ID_HEADER}: {server.server_id}\r\nContent-Length: 0\r\n\r\n"
+                ).encode()
+            )
+            # Read the response only after the signal, so the two don't race to read the socket
+            assert signaled.wait(timeout=5)
+            status_line = sock.makefile("rb").readline()
+
+            # THEN
+            assert status_line.startswith(b"HTTP/1.0 200")
+            shutdown_event.set.assert_called_once()
+            assert received_before_signal[0].startswith(b"HTTP/1.0 200")
+        finally:
+            sock.close()
+            server.shutdown()
+            thread.join()
+
+    def test_shutdown_is_signaled_when_response_cannot_be_sent(
+        self, server: BackgroundHTTPServer
+    ) -> None:
+        # GIVEN
+        host, port = server.socket.getsockname()[:2]
+        server._put_lock.acquire()  # A PUT is in progress
+        try:
+            sock = socket.create_connection((host, port), timeout=5)
+            sock.sendall(
+                (
+                    f"PUT /shutdown HTTP/1.1\r\nHost: {host}:{port}\r\n"
+                    f"{SERVER_ID_HEADER}: {server.server_id}\r\nContent-Length: 0\r\n\r\n"
+                ).encode()
+            )
+            time.sleep(0.2)  # Let the request reach the server
+            # Reset the connection, as a frontend that is killed does
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            sock.close()
+        finally:
+            # WHEN
+            server._put_lock.release()
+
+        # THEN
+        assert server._shutdown_event.wait(timeout=5)
+
+    def test_rejected_shutdown_is_not_signaled(self, server: BackgroundHTTPServer) -> None:
+        # GIVEN
+        conn = http_connection(server.server_path.rpartition("/")[0] + "/another-server", timeout=5)
+
+        # WHEN
+        conn.request("PUT", "/shutdown")
+        status = conn.getresponse().status
+        conn.close()
+
+        # THEN
+        assert status == HTTPStatus.MISDIRECTED_REQUEST
+        assert not server._shutdown_event.is_set()
+
+    def test_put_does_not_wait_for_put_with_stalled_body(
+        self, server: BackgroundHTTPServer
+    ) -> None:
+        # GIVEN
+        host, port = server.socket.getsockname()[:2]
+        with socket.create_connection((host, port), timeout=5) as sock:
+            sock.sendall(
+                (
+                    f"PUT /run HTTP/1.1\r\nHost: {host}:{port}\r\n"
+                    f"{SERVER_ID_HEADER}: {server.server_id}\r\nContent-Length: 100\r\n\r\n{{"
+                ).encode()
+            )
+            time.sleep(0.2)  # Let the request reach the server
+
+            # WHEN
+            start = time.monotonic()
+            status = self._send(server, "PUT", "/cancel")
+
+            # THEN
+            assert status == HTTPStatus.OK
+            assert time.monotonic() - start < 2

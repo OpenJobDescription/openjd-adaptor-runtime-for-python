@@ -7,7 +7,6 @@ import json
 import logging
 import os
 import signal
-import socket
 import subprocess
 import sys
 import tempfile
@@ -18,8 +17,9 @@ from pathlib import Path
 from threading import Event
 from types import FrameType
 from types import ModuleType
-from typing import Optional, Callable, Dict
+from typing import Optional, Callable
 
+from ...adaptor_runtime_client.connection import http_connection
 from .._osname import OSName
 from ..process._logging import _ADAPTOR_OUTPUT_LEVEL
 from .._utils._constants import _OPENJD_ENV_STDOUT_PREFIX, _OPENJD_ADAPTOR_SOCKET_ENV
@@ -35,14 +35,6 @@ from .model import (
 )
 
 _FRONTEND_RUNNER_REQUEST_TIMEOUT: float = 5.0
-
-if OSName.is_windows():
-    from ...adaptor_runtime_client.named_pipe.named_pipe_helper import (
-        NamedPipeHelper,
-        NamedPipeTimeoutError,
-        PipeDisconnectedException,
-    )
-    import pywintypes
 
 _logger = logging.getLogger(__name__)
 
@@ -225,7 +217,7 @@ class FrontendRunner:
         self._heartbeat()
         _logger.info("Connected successfully")
 
-        # Output the socket path to the environment via OpenJD environments
+        # Output the server address to the environment via OpenJD environments
         _logger.info(
             f"{_OPENJD_ENV_STDOUT_PREFIX}{_OPENJD_ADAPTOR_SOCKET_ENV}={self.connection_settings.socket}"
         )
@@ -274,7 +266,7 @@ class FrontendRunner:
         """
         params: dict[str, str] | None = {"ack_id": ack_id} if ack_id else None
         response = self._send_request("GET", "/heartbeat", params=params)
-        body = json.load(response.fp) if OSName.is_posix() else json.loads(response["body"])  # type: ignore
+        body = json.load(response.fp)  # type: ignore[arg-type]
         return DataclassMapper(HeartbeatResponse).map(body)
 
     def _heartbeat_until_state_complete(self, state: AdaptorState) -> None:
@@ -328,61 +320,13 @@ class FrontendRunner:
         *,
         params: dict | None = None,
         json_body: dict | None = None,
-    ) -> http_client.HTTPResponse | Dict:
+    ) -> http_client.HTTPResponse:
         if not self.connection_settings:
             raise ConnectionSettingsNotProvidedError(
                 "Connection settings are required to send requests, but none were provided"
             )
 
-        if OSName.is_windows():  # pragma: is-posix
-            if params:
-                # This is used for aligning to the Linux's behavior in order to reuse the code in handler.
-                # In linux, query string params will always be put in a list.
-                params = {key: [value] for key, value in params.items()}
-            start = time.monotonic()
-            try:
-                response = NamedPipeHelper.send_named_pipe_request(
-                    self.connection_settings.socket,
-                    self._timeout_s,
-                    method,
-                    path,
-                    json_body=json_body,
-                    params=params,
-                )
-                status = response["status"]
-                if 400 <= status < 600:
-                    errmsg = f"Received unexpected HTTP status code {status}: {response['body']}"
-                    _logger.error(errmsg)
-                    raise HTTPError(response, errmsg)
-            # send_named_pipe_request raises its own types for disconnects and timeouts. The elapsed
-            # time shows whether the backend closed the pipe at once or after its read timeout.
-            except (pywintypes.error, PipeDisconnectedException, NamedPipeTimeoutError) as e:
-                elapsed = time.monotonic() - start
-                _logger.error(f"Failed to send {path} request after {elapsed:.2f}s: {e}")
-                raise
-            return response
-        else:  # pragma: is-windows
-            return self._send_linux_request(
-                method,
-                path,
-                params=params if params else None,
-                json_body=json_body if json_body else None,
-            )
-
-    def _send_linux_request(
-        self,
-        method: str,
-        path: str,
-        *,
-        params: dict | None = None,
-        json_body: dict | None = None,
-    ) -> http_client.HTTPResponse:  # pragma: is-windows
-        if not self.connection_settings:
-            raise ConnectionSettingsNotProvidedError(
-                "Connection settings are required to send requests, but none were provided"
-            )
-
-        conn = UnixHTTPConnection(self.connection_settings.socket, timeout=self._timeout_s)
+        conn = http_connection(self.connection_settings.socket, timeout=self._timeout_s)
 
         if params:
             query_str = urllib_parse.urlencode(params, doseq=True)
@@ -390,11 +334,15 @@ class FrontendRunner:
 
         body = json.dumps(json_body) if json_body else None
 
-        conn.request(method, path, body=body)
+        start = time.monotonic()
         try:
+            conn.request(method, path, body=body)
             response = conn.getresponse()
-        except http_client.HTTPException as e:
-            _logger.error(f"Failed to send {path} request: {e}")
+        except (OSError, http_client.HTTPException) as e:
+            # The elapsed time shows whether the backend refused or closed the connection at once,
+            # or only after the request timed out.
+            elapsed = time.monotonic() - start
+            _logger.error(f"Failed to send {path} request after {elapsed:.2f}s: {e}")
             raise
         finally:
             conn.close()
@@ -510,25 +458,8 @@ class AdaptorFailedException(Exception):
 
 
 class HTTPError(http_client.HTTPException):
-    response: http_client.HTTPResponse | Dict
+    response: http_client.HTTPResponse
 
-    def __init__(self, response: http_client.HTTPResponse | Dict, *args: object) -> None:
+    def __init__(self, response: http_client.HTTPResponse, *args: object) -> None:
         super().__init__(*args)
         self.response = response
-
-
-class UnixHTTPConnection(http_client.HTTPConnection):
-    """
-    Specialization of http.client.HTTPConnection class that uses a UNIX domain socket.
-    """
-
-    def __init__(self, host, **kwargs):
-        self.socket_path = host
-        kwargs.pop("strict", None)  # Removed in py3
-        super(UnixHTTPConnection, self).__init__("localhost", **kwargs)
-
-    def connect(self):
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)  # type: ignore[attr-defined]
-        sock.settimeout(self.timeout)
-        sock.connect(self.socket_path)
-        self.sock = sock

@@ -54,9 +54,7 @@ class BaseClientInterface(_ABC):
         When the client is created, we need the server address to connect to the server.
 
         Args:
-            server_path(str): Server address used for connection.
-                In linux, this will be used for socket path.
-                In Windows, this will be used for pipe name.
+            server_path(str): The "host:port" address of the adaptor server.
         """
         self.server_path = server_path
         self.actions = {
@@ -117,7 +115,7 @@ class BaseClientInterface(_ABC):
         response = self._send_request("GET", "/action")
 
         action = None
-        if response.length:
+        if response.status == _HTTPStatus.OK and response.length:
             response_body = _json.loads(response.body)
             action = _Action(response_body["name"], response_body["args"])
         return response.status, response.reason, action
@@ -211,6 +209,12 @@ class BaseClientInterface(_ABC):
                     )
                     self._perform_action(action)
                     run = action.name != "close"
+            elif status in (_HTTPStatus.FORBIDDEN, _HTTPStatus.MISDIRECTED_REQUEST):
+                # The server will never accept requests from this client, so retrying would spin.
+                raise RuntimeError(
+                    f"ERROR: The server rejected the request for the next action: {status} "
+                    f"{reason}"
+                )
             else:  # Any other status or reason
                 print(
                     f"ERROR: An error was raised when trying to connect to the server: {status} "
