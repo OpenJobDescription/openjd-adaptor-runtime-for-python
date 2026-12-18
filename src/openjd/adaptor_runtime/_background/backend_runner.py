@@ -10,19 +10,12 @@ from pathlib import Path
 from threading import Thread, Event
 import traceback
 from types import FrameType
-from typing import Callable, List, Optional, Union
+from typing import Callable, List, Optional
 
 from .server_response import ServerResponseGenerator
 from .._osname import OSName
 from ..adaptors import AdaptorRunner
-from .._http import SocketPaths
-from .._utils import secure_open
-
-if OSName.is_posix():
-    from .http_server import BackgroundHTTPServer
-if OSName.is_windows():
-    from ...adaptor_runtime_client.named_pipe.named_pipe_helper import NamedPipeHelper
-    from .backend_named_pipe_server import WinBackgroundNamedPipeServer
+from .http_server import BackgroundHTTPServer
 from .log_buffers import LogBuffer
 from .model import ConnectionSettings
 from .model import DataclassJSONEncoder
@@ -46,7 +39,7 @@ class BackendRunner:
         self._connection_file_path = connection_file_path
 
         self._log_buffer = log_buffer
-        self._server: Optional[Union[BackgroundHTTPServer, WinBackgroundNamedPipeServer]] = None
+        self._server: Optional[BackgroundHTTPServer] = None
         signal.signal(signal.SIGINT, self._sigint_handler)
         if OSName.is_posix():  # pragma: is-windows
             signal.signal(signal.SIGTERM, self._sigint_handler)
@@ -81,33 +74,16 @@ class BackendRunner:
         _logger.info("Running in background daemon mode.")
         shutdown_event: Event = Event()
 
-        if OSName.is_posix():  # pragma: is-windows
-            server_path = SocketPaths.for_os().get_process_socket_path(
-                ".openjd_adaptor_runtime",
-                create_dir=True,
-            )
-        else:  # pragma: is-posix
-            server_path = NamedPipeHelper.generate_pipe_name("AdaptorNamedPipe")
-
         try:
-            if OSName.is_windows():  # pragma: is-posix
-                self._server = WinBackgroundNamedPipeServer(
-                    server_path,
-                    self._adaptor_runner,
-                    shutdown_event=shutdown_event,
-                    log_buffer=self._log_buffer,
-                )
-            else:  # pragma: is-windows
-                self._server = BackgroundHTTPServer(
-                    server_path,
-                    self._adaptor_runner,
-                    shutdown_event=shutdown_event,
-                    log_buffer=self._log_buffer,
-                )
-            _logger.debug(f"Listening on {server_path}")
+            self._server = BackgroundHTTPServer(
+                self._adaptor_runner,
+                shutdown_event=shutdown_event,
+                log_buffer=self._log_buffer,
+            )
+            _logger.debug(f"Listening on {self._server.server_path}")
             server_thread = Thread(
                 name="AdaptorRuntimeBackendServerThread",
-                target=self._server.serve_forever,  # type: ignore
+                target=self._server.serve_forever,
             )
             server_thread.start()
 
@@ -116,11 +92,9 @@ class BackendRunner:
             raise
 
         try:
-            with secure_open(
-                self._connection_file_path, open_mode="w", encoding="utf-8"
-            ) as conn_file:
+            with open(self._connection_file_path, mode="w", encoding="utf-8") as conn_file:
                 json.dump(
-                    ConnectionSettings(server_path),
+                    ConnectionSettings(self._server.server_path),
                     conn_file,
                     cls=DataclassJSONEncoder,
                 )
@@ -144,23 +118,15 @@ class BackendRunner:
             shutdown_event.wait()
 
             # Shutdown the server
-            self._server.shutdown()  # type: ignore
+            self._server.shutdown()
 
             server_thread.join()
 
-            # Cleanup the connection file and socket for Linux server.
-            # We don't need to call the `remove` for the NamedPipe server.
-            # NamedPipe servers are managed by Named Pipe File System it is not a regular file.
-            # Once all handles are closed, the system automatically cleans up the named pipe.
-            files_for_deletion = [self._connection_file_path]
-            if OSName.is_posix():  # pragma: is-windows
-                files_for_deletion.append(server_path)
-            for path in files_for_deletion:
-                try:
-                    os.remove(path)
-                except FileNotFoundError:  # pragma: no cover
-                    pass  # File is already cleaned up
-                except OSError as e:  # pragma: no cover
-                    _logger.warning(f"Failed to delete {path}: {e}")
+            try:
+                os.remove(self._connection_file_path)
+            except FileNotFoundError:  # pragma: no cover
+                pass  # File is already cleaned up
+            except OSError as e:  # pragma: no cover
+                _logger.warning(f"Failed to delete {self._connection_file_path}: {e}")
 
             _logger.info("Background server has been shut down.")

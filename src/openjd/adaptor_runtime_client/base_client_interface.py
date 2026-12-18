@@ -54,9 +54,7 @@ class BaseClientInterface(_ABC):
         When the client is created, we need the server address to connect to the server.
 
         Args:
-            server_path(str): Server address used for connection.
-                In linux, this will be used for socket path.
-                In Windows, this will be used for pipe name.
+            server_path(str): The "host:port" address of the adaptor server.
         """
         self.server_path = server_path
         self.actions = {

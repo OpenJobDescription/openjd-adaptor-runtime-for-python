@@ -26,7 +26,7 @@ class AdaptorHTTPRequestHandler(RequestHandler):
     def __init__(
         self,
         request: bytes,
-        client_address: str,
+        client_address: tuple[str, int],
         server: AdaptorServer,
     ) -> None:
         super().__init__(request, client_address, server, AdaptorResourceRequestHandler)

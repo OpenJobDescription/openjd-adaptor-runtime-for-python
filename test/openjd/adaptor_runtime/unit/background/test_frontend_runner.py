@@ -41,7 +41,7 @@ class TestFrontendRunner:
 
     @pytest.fixture
     def server_name(self) -> str:
-        return "/path/to/socket" if OSName.is_posix() else r"\\.\pipe\TestPipe"
+        return "127.0.0.1:1234"
 
     @pytest.fixture
     def connection_settings(self, server_name: str) -> ConnectionSettings:
@@ -395,8 +395,6 @@ class TestFrontendRunner:
             mock_json_load: MagicMock,
         ):
             # GIVEN
-            if OSName.is_windows():
-                mock_send_request.return_value = {"body": '{"key1": "value1"}'}
             mock_response = mock_send_request.return_value
             runner = FrontendRunner()
 
@@ -405,11 +403,8 @@ class TestFrontendRunner:
 
             # THEN
             assert response is mock_dataclass_mapper_map.return_value
-            if OSName.is_posix():
-                mock_json_load.assert_called_once_with(mock_response.fp)
-                mock_dataclass_mapper_map.assert_called_once_with(mock_json_load.return_value)
-            else:
-                mock_dataclass_mapper_map.assert_called_once_with({"key1": "value1"})
+            mock_json_load.assert_called_once_with(mock_response.fp)
+            mock_dataclass_mapper_map.assert_called_once_with(mock_json_load.return_value)
             mock_send_request.assert_called_once_with("GET", "/heartbeat", params=None)
 
         def test_sends_heartbeat_with_ack_id(
@@ -420,8 +415,6 @@ class TestFrontendRunner:
         ):
             # GIVEN
             ack_id = "ack_id"
-            if OSName.is_windows():
-                mock_send_request.return_value = {"body": '{"key1": "value1"}'}
             mock_response = mock_send_request.return_value
             runner = FrontendRunner()
 
@@ -430,11 +423,8 @@ class TestFrontendRunner:
 
             # THEN
             assert response is mock_dataclass_mapper_map.return_value
-            if OSName.is_posix():
-                mock_json_load.assert_called_once_with(mock_response.fp)
-                mock_dataclass_mapper_map.assert_called_once_with(mock_json_load.return_value)
-            else:
-                mock_dataclass_mapper_map.assert_called_once_with({"key1": "value1"})
+            mock_json_load.assert_called_once_with(mock_response.fp)
+            mock_dataclass_mapper_map.assert_called_once_with(mock_json_load.return_value)
             mock_send_request.assert_called_once_with(
                 "GET", "/heartbeat", params={"ack_id": ack_id}
             )
@@ -607,8 +597,7 @@ class TestFrontendRunner:
             # THEN
             mock_send_request.assert_called_once_with("PUT", "/cancel")
 
-    @pytest.mark.skipif(not OSName.is_posix(), reason="Posix-specific tests")
-    class TestSendRequestInLinux:
+    class TestSendRequest:
         """
         Tests for the FrontendRunner._send_request method
         """
@@ -619,12 +608,12 @@ class TestFrontendRunner:
 
         @pytest.fixture
         def mock_getresponse(self, mock_response: MagicMock) -> Generator[MagicMock, None, None]:
-            with patch.object(frontend_runner.UnixHTTPConnection, "getresponse") as mock:
+            with patch.object(frontend_runner.http_client.HTTPConnection, "getresponse") as mock:
                 mock.return_value = mock_response
                 mock_response.status = 200
                 yield mock
 
-        @patch.object(frontend_runner.UnixHTTPConnection, "request")
+        @patch.object(frontend_runner.http_client.HTTPConnection, "request")
         def test_sends_request(
             self,
             mock_request: MagicMock,
@@ -648,7 +637,7 @@ class TestFrontendRunner:
             mock_getresponse.assert_called_once()
             assert response is mock_getresponse.return_value
 
-        @patch.object(frontend_runner.UnixHTTPConnection, "request")
+        @patch.object(frontend_runner.http_client.HTTPConnection, "request")
         def test_raises_when_request_fails(
             self,
             mock_request: MagicMock,
@@ -669,7 +658,7 @@ class TestFrontendRunner:
 
             # THEN
             assert raised_exc.value is exc
-            assert f"Failed to send {path} request: " in caplog.text
+            assert re.search(f"Failed to send {path} request after [0-9.]+s: ", caplog.text)
             mock_request.assert_called_once_with(
                 method,
                 path,
@@ -677,7 +666,7 @@ class TestFrontendRunner:
             )
             mock_getresponse.assert_called_once()
 
-        @patch.object(frontend_runner.UnixHTTPConnection, "request")
+        @patch.object(frontend_runner.http_client.HTTPConnection, "request")
         def test_raises_when_error_response_received(
             self,
             mock_request: MagicMock,
@@ -710,7 +699,7 @@ class TestFrontendRunner:
             )
             mock_getresponse.assert_called_once()
 
-        @patch.object(frontend_runner.UnixHTTPConnection, "request")
+        @patch.object(frontend_runner.http_client.HTTPConnection, "request")
         def test_formats_query_string(
             self,
             mock_request: MagicMock,
@@ -735,7 +724,7 @@ class TestFrontendRunner:
             mock_getresponse.assert_called_once()
             assert response is mock_getresponse.return_value
 
-        @patch.object(frontend_runner.UnixHTTPConnection, "request")
+        @patch.object(frontend_runner.http_client.HTTPConnection, "request")
         def test_sends_body(
             self,
             mock_request: MagicMock,
@@ -760,200 +749,48 @@ class TestFrontendRunner:
             mock_getresponse.assert_called_once()
             assert response is mock_getresponse.return_value
 
-    @pytest.mark.skipif(not OSName.is_windows(), reason="Windows-specific tests")
-    class TestSendRequestInWindows:
-        """
-        Tests for the FrontendRunner._send_request method in Windows
-        """
-
-        @pytest.fixture
-        def mock_response(self) -> str:
-            return '{"status": 200, "body": "message"}'
-
-        @pytest.fixture
-        def mock_read_from_pipe(self, mock_response: MagicMock) -> Generator[MagicMock, None, None]:
-            with patch.object(
-                frontend_runner.NamedPipeHelper, "read_from_pipe"
-            ) as mock_read_from_pipe:
-                mock_read_from_pipe.return_value = mock_response
-                yield mock_read_from_pipe
-
-        @pytest.fixture
-        def connection_settings(self) -> ConnectionSettings:
-            return ConnectionSettings("\\\\.\\pipe")
-
-        @pytest.fixture
-        def runner(self, connection_settings: ConnectionSettings) -> FrontendRunner:
-            return FrontendRunner(connection_settings=connection_settings)
-
-        def test_sends_request(
-            self,
-            mock_read_from_pipe: MagicMock,
-            mock_response: str,
-            runner: FrontendRunner,
+        def test_connects_to_server_in_connection_settings(
+            self, connection_settings: ConnectionSettings
         ):
             # GIVEN
-            method = "GET"
-            path = "/path"
+            runner = FrontendRunner(connection_settings=connection_settings, timeout_s=3)
 
             # WHEN
-            with patch.object(
-                frontend_runner.NamedPipeHelper, "write_to_pipe"
-            ) as mock_write_to_pipe:
-                with patch.object(
-                    frontend_runner.NamedPipeHelper, "establish_named_pipe_connection"
-                ) as mock_establish_named_pipe_connection:
-                    response = runner._send_request(method, path)
+            with patch.object(frontend_runner, "http_connection") as mock_http_connection:
+                mock_http_connection.return_value.getresponse.return_value.status = 200
+                runner._send_request("GET", "/path")
 
             # THEN
-            mock_write_to_pipe.assert_called_once_with(
-                mock_establish_named_pipe_connection(), '{"method": "GET", "path": "/path"}'
-            )
-            mock_read_from_pipe.assert_called_once()
-            assert response == json.loads(mock_response)
+            mock_http_connection.assert_called_once_with("127.0.0.1:1234", timeout=3)
+            mock_http_connection.return_value.close.assert_called_once()
 
-        @pytest.mark.parametrize(
-            "error_kind", ["pywintypes-error", "pipe-disconnected", "read-timeout"]
-        )
-        def test_raises_when_request_fails(
+        @patch.object(frontend_runner.http_client.HTTPConnection, "request")
+        def test_raises_when_connection_fails(
             self,
-            error_kind: str,
-            mock_read_from_pipe: MagicMock,
-            mock_response: str,
-            runner: FrontendRunner,
+            mock_request: MagicMock,
+            connection_settings: ConnectionSettings,
             caplog: pytest.LogCaptureFixture,
         ):
             # GIVEN
-            import pywintypes
-            from openjd.adaptor_runtime_client.named_pipe.named_pipe_helper import (
-                NamedPipeReadTimeoutError,
-                PipeDisconnectedException,
-            )
-
-            error_instance = {
-                "pywintypes-error": pywintypes.error(1, "FunctionName", "An error message"),
-                "pipe-disconnected": PipeDisconnectedException(
-                    pywintypes.error(109, "ReadFile", "The pipe has been ended.")
-                ),
-                "read-timeout": NamedPipeReadTimeoutError(5.0),
-            }[error_kind]
-            mock_read_from_pipe.side_effect = error_instance
-            method = "GET"
-            path = "/path"
+            exc = ConnectionRefusedError("refused")
+            mock_request.side_effect = exc
+            runner = FrontendRunner(connection_settings=connection_settings)
 
             # WHEN
-            with patch.object(
-                frontend_runner.NamedPipeHelper, "write_to_pipe"
-            ) as mock_write_to_pipe:
-                with patch.object(
-                    frontend_runner.NamedPipeHelper, "establish_named_pipe_connection"
-                ) as mock_establish_named_pipe_connection:
-                    with pytest.raises(type(error_instance)) as raised_exc:
-                        runner._send_request(method, path)
+            with pytest.raises(ConnectionRefusedError) as raised_exc:
+                runner._send_request("GET", "/path")
 
             # THEN
-            assert raised_exc.value is error_instance
-            assert re.search(
-                rf"Failed to send {path} request after \d+\.\d\ds: {re.escape(str(error_instance))}",
-                caplog.text,
-            )
-            mock_write_to_pipe.assert_called_once_with(
-                mock_establish_named_pipe_connection(), '{"method": "GET", "path": "/path"}'
-            )
-            mock_read_from_pipe.assert_called_once()
+            assert raised_exc.value is exc
+            assert re.search("Failed to send /path request after [0-9.]+s: refused", caplog.text)
 
-        def test_raises_when_error_response_received(
-            self,
-            mock_response: str,
-            runner: FrontendRunner,
-            caplog: pytest.LogCaptureFixture,
-        ):
+        def test_raises_without_connection_settings(self):
             # GIVEN
-            method = "GET"
-            path = "/path"
+            runner = FrontendRunner()
 
             # WHEN
-            with patch.object(
-                frontend_runner.NamedPipeHelper, "read_from_pipe"
-            ) as mock_read_from_pipe_error:
-                with patch.object(
-                    frontend_runner.NamedPipeHelper, "write_to_pipe"
-                ) as mock_write_to_pipe:
-                    with patch.object(
-                        frontend_runner.NamedPipeHelper, "establish_named_pipe_connection"
-                    ) as mock_establish_named_pipe_connection:
-                        with pytest.raises(HTTPError) as raised_err:
-                            mock_read_from_pipe_error.return_value = (
-                                '{"status": 500, "body": "some errors"}'
-                            )
-                            runner._send_request(method, path)
-
-            # THEN
-            errmsg = "Received unexpected HTTP status code 500"
-            assert errmsg in caplog.text
-            assert raised_err.match(re.escape(errmsg))
-            mock_write_to_pipe.assert_called_once_with(
-                mock_establish_named_pipe_connection(), '{"method": "GET", "path": "/path"}'
-            )
-            mock_read_from_pipe_error.assert_called_once()
-
-        def test_formats_query_string(
-            self,
-            mock_read_from_pipe,
-            mock_response: str,
-            runner: FrontendRunner,
-            caplog: pytest.LogCaptureFixture,
-        ):
-            # GIVEN
-            method = "GET"
-            path = "/path"
-            params = {"first param": 1, "second_param": ["one", "two three"]}
-
-            # WHEN
-            with patch.object(
-                frontend_runner.NamedPipeHelper, "write_to_pipe"
-            ) as mock_write_to_pipe:
-                with patch.object(
-                    frontend_runner.NamedPipeHelper, "establish_named_pipe_connection"
-                ) as mock_establish_named_pipe_connection:
-                    response = runner._send_request(method, path, params=params)
-
-            # THEN
-            mock_write_to_pipe.assert_called_once_with(
-                mock_establish_named_pipe_connection(),
-                '{"method": "GET", "path": "/path", "params": "{\\"first param\\": [1], \\"second_param\\": [[\\"one\\", \\"two three\\"]]}"}',
-            )
-            mock_read_from_pipe.assert_called_once()
-            assert response == json.loads(mock_response)
-
-        def test_sends_body(
-            self,
-            mock_read_from_pipe,
-            mock_response: str,
-            runner: FrontendRunner,
-            caplog: pytest.LogCaptureFixture,
-        ):
-            # GIVEN
-            method = "GET"
-            path = "/path"
-            json_body = {"the": "body"}
-
-            # WHEN
-            with patch.object(
-                frontend_runner.NamedPipeHelper, "write_to_pipe"
-            ) as mock_write_to_pipe:
-                with patch.object(
-                    frontend_runner.NamedPipeHelper, "establish_named_pipe_connection"
-                ) as mock_establish_named_pipe_connection:
-                    response = runner._send_request(method, path, json_body=json_body)
-
-            # THEN
-            mock_write_to_pipe.assert_called_once_with(
-                mock_establish_named_pipe_connection(),
-                '{"method": "GET", "path": "/path", "body": "{\\"the\\": \\"body\\"}"}',
-            )
-            mock_read_from_pipe.assert_called_once()
-            assert response == json.loads(mock_response)
+            with pytest.raises(frontend_runner.ConnectionSettingsNotProvidedError):
+                runner._send_request("GET", "/path")
 
     class TestSignalHandling:
         @patch.object(FrontendRunner, "cancel")

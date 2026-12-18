@@ -8,32 +8,27 @@ import socketserver
 from threading import Event
 from .server_response import ServerResponseGenerator, AsyncFutureRunner
 from ..adaptors import AdaptorRunner
-from .._http import HTTPResponse, RequestHandler, ResourceRequestHandler
+from .._http import HTTPResponse, LoopbackHTTPServer, RequestHandler, ResourceRequestHandler
 from .log_buffers import LogBuffer
-
-
-from socketserver import UnixStreamServer  # type: ignore[attr-defined]
 
 _logger = logging.getLogger(__name__)
 
 
-class BackgroundHTTPServer(UnixStreamServer):
+class BackgroundHTTPServer(LoopbackHTTPServer):
     """
-    HTTP server for the background mode of the adaptor runtime communicating via Unix socket.
+    HTTP server for the background mode of the adaptor runtime.
 
-    This UnixStreamServer subclass stores the stateful information of the adaptor backend.
+    This server stores the stateful information of the adaptor backend.
     """
 
     def __init__(
         self,
-        socket_path: str,
         adaptor_runner: AdaptorRunner,
         shutdown_event: Event,
         *,
         log_buffer: LogBuffer | None = None,
-        bind_and_activate: bool = True,
-    ) -> None:  # pragma: no cover
-        super().__init__(socket_path, BackgroundRequestHandler, bind_and_activate)  # type: ignore
+    ) -> None:
+        super().__init__(BackgroundRequestHandler)
         self._adaptor_runner = adaptor_runner
         self._shutdown_event = shutdown_event
         self._future_runner = AsyncFutureRunner()
@@ -44,12 +39,11 @@ class BackgroundRequestHandler(RequestHandler):
     """
     Class that handles HTTP requests to a BackgroundHTTPServer.
 
-    Note: The "server" argument passed to this class must be an instance of BackgroundHTTPServer
-    and the server must listen for requests using UNIX domain sockets.
+    Note: The "server" argument passed to this class must be an instance of BackgroundHTTPServer.
     """
 
     def __init__(
-        self, request: bytes, client_address: str, server: socketserver.BaseServer
+        self, request: bytes, client_address: tuple[str, int], server: socketserver.BaseServer
     ) -> None:
         if not isinstance(server, BackgroundHTTPServer):
             raise TypeError(

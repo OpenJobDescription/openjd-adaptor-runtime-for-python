@@ -1,23 +1,16 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 
-from openjd.adaptor_runtime._osname import OSName
-import pytest
-
-if OSName.is_windows():
-    pytest.skip("Posix-specific tests", allow_module_level=True)
-
-import socket
 from http import HTTPStatus
+from http.client import HTTPMessage
 from unittest.mock import MagicMock, Mock, patch
 
-import openjd.adaptor_runtime._http.request_handler as request_handler
+import pytest
+
 from openjd.adaptor_runtime._background.http_server import BackgroundRequestHandler
 from openjd.adaptor_runtime._http.request_handler import (
     HTTPResponse,
     RequestHandler,
-    UnsupportedPlatformException,
 )
-from openjd.adaptor_runtime._osname import OSName
 
 
 @pytest.fixture
@@ -28,8 +21,8 @@ def fake_request_handler() -> BackgroundRequestHandler:
         def __init__(self) -> None:
             pass
 
-        def _authenticate(self) -> bool:
-            return True
+        def _rejection_reason(self) -> None:
+            return None
 
     return FakeBackgroundRequestHandler()
 
@@ -137,71 +130,76 @@ class TestRequestHandler:
         mock_wfile.write.assert_called_once_with(body.encode("utf-8"))
 
 
-@pytest.mark.skipif(not OSName.is_posix(), reason="Posix-specific tests")
-class TestAuthentication:
+def _headers(**headers: str) -> HTTPMessage:
+    message = HTTPMessage()
+    for name, value in headers.items():
+        message[name.replace("_", "-")] = value
+    return message
+
+
+class TestRejectionReason:
     """
-    Tests for the RequestHandler authentication
+    Tests for the RequestHandler._rejection_reason() method
     """
 
-    class TestAuthenticate:
-        """
-        Tests for the RequestHandler._authenticate() method
-        """
+    @pytest.fixture
+    def mock_handler(self) -> MagicMock:
+        mock_handler = MagicMock(spec=RequestHandler)
+        mock_handler._BROWSER_HEADERS = RequestHandler._BROWSER_HEADERS
+        mock_handler.server = MagicMock(address="127.0.0.1:1234")
+        return mock_handler
 
-        cred_cls = request_handler.XUCred if OSName.is_macos() else request_handler.UCred
+    def test_accepts_request_to_server_address(self, mock_handler: MagicMock) -> None:
+        # GIVEN
+        mock_handler.headers = _headers(Host="127.0.0.1:1234", Accept_Encoding="identity")
 
-        @pytest.fixture
-        def mock_handler(self) -> MagicMock:
-            mock_socket = MagicMock(spec=socket.socket)
-            mock_socket.family = socket.AddressFamily.AF_UNIX  # type: ignore[attr-defined]
+        # WHEN
+        result = RequestHandler._rejection_reason(mock_handler)
 
-            mock_handler = MagicMock(spec=RequestHandler)
-            mock_handler.connection = mock_socket
+        # THEN
+        assert result is None
 
-            return mock_handler
+    @pytest.mark.parametrize(
+        "host",
+        [
+            pytest.param(None, id="missing"),
+            pytest.param("localhost:1234", id="hostname"),
+            pytest.param("attacker.example:1234", id="rebound-hostname"),
+            pytest.param("127.0.0.1:4321", id="other-port"),
+            pytest.param("127.0.0.1", id="no-port"),
+        ],
+    )
+    def test_rejects_other_host(self, mock_handler: MagicMock, host: str | None) -> None:
+        # GIVEN
+        mock_handler.headers = _headers() if host is None else _headers(Host=host)
 
-        @patch.object(request_handler.os, "getuid")
-        @patch.object(cred_cls, "from_buffer_copy")
-        def test_accepts_same_uid(
-            self, mock_from_buffer_copy: MagicMock, mock_getuid: MagicMock, mock_handler: MagicMock
-        ) -> None:
-            # GIVEN
-            # Set the UID of the mocked calling process == our mocked UID
-            mock_from_buffer_copy.return_value.uid = mock_getuid.return_value
+        # WHEN
+        result = RequestHandler._rejection_reason(mock_handler)
 
-            # WHEN
-            result = RequestHandler._authenticate(mock_handler)
+        # THEN
+        assert result == "its Host header is not 127.0.0.1:1234"
 
-            # THEN
-            assert result
+    @pytest.mark.parametrize("header", RequestHandler._BROWSER_HEADERS)
+    def test_rejects_browser_headers(self, mock_handler: MagicMock, header: str) -> None:
+        # GIVEN
+        mock_handler.headers = _headers(Host="127.0.0.1:1234")
+        mock_handler.headers[header] = "value"
 
-        @patch.object(request_handler.os, "getuid")
-        @patch.object(cred_cls, "from_buffer_copy")
-        def test_rejects_different_uid(
-            self, mock_from_buffer_copy: MagicMock, mock_getuid: MagicMock, mock_handler: MagicMock
-        ) -> None:
-            # GIVEN
-            mock_getuid.return_value = 1
-            mock_from_buffer_copy.return_value.uid = 2
+        # WHEN
+        result = RequestHandler._rejection_reason(mock_handler)
 
-            # WHEN
-            result = RequestHandler._authenticate(mock_handler)
+        # THEN
+        assert result == f"it has browser headers {[header]}"
 
-            # THEN
-            assert not result
+    def test_browser_header_names_are_case_insensitive(self, mock_handler: MagicMock) -> None:
+        # GIVEN
+        mock_handler.headers = _headers(Host="127.0.0.1:1234", origin="http://example.com")
 
-        def test_raises_if_not_on_unix_socket(self, mock_handler: MagicMock) -> None:
-            # GIVEN
-            mock_handler.connection.family = socket.AddressFamily.AF_INET
+        # WHEN
+        result = RequestHandler._rejection_reason(mock_handler)
 
-            # WHEN
-            with pytest.raises(UnsupportedPlatformException) as raised_exc:
-                RequestHandler._authenticate(mock_handler)
-
-            # THEN
-            assert raised_exc.match(
-                "Failed to handle request because it was not made through a UNIX socket"
-            )
+        # THEN
+        assert result == "it has browser headers ['Origin']"
 
 
 class TestDoRequest:
@@ -209,43 +207,30 @@ class TestDoRequest:
     Tests for the RequestHandler._do_request() method
     """
 
-    def test_does_request_after_auth_succeeds(self) -> None:
+    def test_does_request_when_not_rejected(self) -> None:
         # GIVEN
         mock_handler = MagicMock(spec=RequestHandler)
-        mock_handler._authenticate.return_value = True
+        mock_handler._rejection_reason.return_value = None
         mock_func = Mock()
 
         # WHEN
         RequestHandler._do_request(mock_handler, mock_func)
 
         # THEN
-        mock_handler._authenticate.assert_called_once()
+        mock_handler._rejection_reason.assert_called_once()
         mock_func.assert_called_once()
+        mock_handler._respond.assert_called_once_with(mock_func.return_value)
 
-    def test_responds_with_unauthorized_after_auth_fails(self):
+    def test_responds_with_forbidden_when_rejected(self, caplog: pytest.LogCaptureFixture):
         # GIVEN
         mock_handler = MagicMock(spec=RequestHandler)
-        mock_handler._authenticate.return_value = False
+        mock_handler._rejection_reason.return_value = "it is from a browser"
+        mock_func = Mock()
 
         # WHEN
-        RequestHandler._do_request(mock_handler, Mock())
+        RequestHandler._do_request(mock_handler, mock_func)
 
         # THEN
-        mock_handler._authenticate.assert_called_once()
-        mock_handler._respond.assert_called_once_with(HTTPResponse(HTTPStatus.UNAUTHORIZED))
-
-    def test_responds_with_500_for_unsupported_platform(self, caplog: pytest.LogCaptureFixture):
-        # GIVEN
-        mock_handler = MagicMock(spec=RequestHandler)
-        exc = UnsupportedPlatformException("not UNIX")
-        mock_handler._authenticate.side_effect = exc
-
-        # WHEN
-        RequestHandler._do_request(mock_handler, Mock())
-
-        # THEN
-        mock_handler._authenticate.assert_called_once()
-        assert str(exc) in caplog.text
-        mock_handler._respond.assert_called_once_with(
-            HTTPResponse(HTTPStatus.INTERNAL_SERVER_ERROR)
-        )
+        mock_func.assert_not_called()
+        assert "Rejected request: it is from a browser" in caplog.text
+        mock_handler._respond.assert_called_once_with(HTTPResponse(HTTPStatus.FORBIDDEN))

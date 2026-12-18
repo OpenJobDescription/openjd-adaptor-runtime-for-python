@@ -2,6 +2,8 @@
 
 from http import HTTPStatus
 import json
+import signal
+import threading
 from signal import Signals
 from types import FrameType as _FrameType
 from typing import (
@@ -9,12 +11,8 @@ from typing import (
     Dict as _Dict,
     List as _List,
     Optional as _Optional,
-    Generator,
-    Tuple,
-    Dict,
 )
 from unittest import mock
-from unittest.mock import patch, MagicMock
 from urllib.parse import urlencode
 
 import pytest
@@ -26,8 +24,7 @@ from openjd.adaptor_runtime_client import (
     ClientInterface as _ClientInterface,
     PathMappingRule as _PathMappingRule,
 )
-
-win_client_interface = pytest.importorskip("openjd.adaptor_runtime_client.win_client_interface")
+from openjd.adaptor_runtime_client import http_client_interface
 
 
 class FakeClient(_ClientInterface):
@@ -35,8 +32,8 @@ class FakeClient(_ClientInterface):
     We are going to use this FakeClient for our testing.
     """
 
-    def __init__(self, socket_path: str) -> None:
-        super().__init__(socket_path)
+    def __init__(self, server_path: str) -> None:
+        super().__init__(server_path)
         self.actions.update({"hello_world": self.hello_world})
 
     def hello_world(self, args: _Optional[_Dict[str, _Any]]) -> None:
@@ -50,8 +47,7 @@ class FakeClient(_ClientInterface):
         pass
 
 
-@pytest.mark.skipif(not OSName.is_posix(), reason="Posix-specific tests")
-class TestPosixClientInterface:
+class TestClientInterface:
     @pytest.mark.parametrize(
         argnames=("original_path", "new_path"),
         argvalues=[
@@ -77,7 +73,7 @@ class TestPosixClientInterface:
         mocked_response.length = len(mocked_response.read.return_value)
         mocked_HTTPConnection_getresponse.return_value = mocked_response
 
-        dcc_client = FakeClient(socket_path="socket_path")
+        dcc_client = FakeClient("127.0.0.1:1234")
 
         # WHEN
         mapped = dcc_client.map_path(original_path)
@@ -133,7 +129,7 @@ class TestPosixClientInterface:
         mocked_response.length = len(mocked_response.read.return_value)
         mocked_HTTPConnection_getresponse.return_value = mocked_response
 
-        dcc_client = FakeClient(socket_path="socket_path")
+        dcc_client = FakeClient("127.0.0.1:1234")
 
         # WHEN
         expected = dcc_client.path_mapping_rules()
@@ -172,7 +168,7 @@ class TestPosixClientInterface:
         mock_response.status = HTTPStatus.OK
         mock_response.read.return_value = "bad json".encode("utf-8")
         mock_getresponse.return_value = mock_response
-        client = FakeClient(socket_path="socket_path")
+        client = FakeClient("127.0.0.1:1234")
 
         # WHEN
         with pytest.raises(RuntimeError) as raised_err:
@@ -203,7 +199,7 @@ class TestPosixClientInterface:
         mock_response.status = HTTPStatus.OK
         mock_response.read.return_value = json.dumps(response_val).encode("utf-8")
         mock_getresponse.return_value = mock_response
-        client = FakeClient(socket_path="socket_path")
+        client = FakeClient("127.0.0.1:1234")
 
         # WHEN
         with pytest.raises(RuntimeError) as raised_err:
@@ -235,7 +231,7 @@ class TestPosixClientInterface:
         mock_response.status = HTTPStatus.OK
         mock_response.read.return_value = json.dumps(response_val).encode("utf-8")
         mock_getresponse.return_value = mock_response
-        client = FakeClient(socket_path="socket_path")
+        client = FakeClient("127.0.0.1:1234")
 
         # WHEN
         with pytest.raises(RuntimeError) as raised_err:
@@ -270,7 +266,7 @@ class TestPosixClientInterface:
         mocked_response.length = len(mocked_response.read.return_value)
         mocked_HTTPConnection_getresponse.return_value = mocked_response
 
-        dcc_client = FakeClient(socket_path="socket_path")
+        dcc_client = FakeClient("127.0.0.1:1234")
 
         # WHEN
         with pytest.raises(RuntimeError) as exc_info:
@@ -312,9 +308,9 @@ class TestPosixClientInterface:
 
         mocked_HTTPConnection_getresponse.return_value = mocked_response
 
-        socket_path = "socket_path"
-        dcc_client = FakeClient(socket_path)
-        assert dcc_client.socket_path == socket_path
+        server_path = "127.0.0.1:1234"
+        dcc_client = FakeClient(server_path)
+        assert dcc_client.server_path == server_path
         status, reason, action = dcc_client._request_next_action()
 
         assert action is None
@@ -343,311 +339,66 @@ class TestPosixClientInterface:
         assert reason == "mocked_reason"
         assert str(action) == str(a1)
 
-
-class TestWindowsClientInterface:
-    @pytest.fixture
-    def patched_named_pipe_helper(
+    @mock.patch("http.client.HTTPConnection.close")
+    @mock.patch("http.client.HTTPConnection.request")
+    @mock.patch("http.client.HTTPConnection.getresponse")
+    @mock.patch("http.client.HTTPConnection.__init__", return_value=None)
+    def test_connects_to_server_path(
         self,
-    ) -> Generator[Tuple[MagicMock, MagicMock, MagicMock], None, None]:
-        with (
-            patch.object(
-                win_client_interface.NamedPipeHelper, "write_to_pipe"
-            ) as mock_write_to_pipe,
-            patch.object(
-                win_client_interface.NamedPipeHelper, "establish_named_pipe_connection"
-            ) as mock_establish_named_pipe_connection,
-            patch.object(
-                win_client_interface.NamedPipeHelper, "read_from_pipe"
-            ) as mock_read_from_pipe,
-        ):
-            yield mock_write_to_pipe, mock_establish_named_pipe_connection, mock_read_from_pipe
-
-    @pytest.mark.parametrize(
-        argnames=("original_path", "new_path"),
-        argvalues=[
-            ("original/path", "new/path"),
-            ("🌚\\🌒\\🌓\\🌔\\🌝\\🌖\\🌗\\🌘\\🌚", "🌝/🌖/🌗/🌘/🌚/🌒/🌓/🌔/🌝"),
-        ],
-    )
-    def test_map_path(
-        self,
-        original_path: str,
-        new_path: str,
-        patched_named_pipe_helper: Tuple[MagicMock, MagicMock, MagicMock],
+        mocked_HTTPConnection_init: mock.Mock,
+        mocked_HTTPConnection_getresponse: mock.Mock,
+        mocked_HTTPConnection_request: mock.Mock,
+        mocked_HTTPConnection_close: mock.Mock,
     ) -> None:
-        (
-            mock_write_to_pipe,
-            mock_establish_named_pipe_connection,
-            mock_read_from_pipe,
-        ) = patched_named_pipe_helper
         # GIVEN
-        body = json.dumps({"status": 200, "body": json.dumps({"path": new_path})})
-        mock_read_from_pipe.return_value = body
-        dcc_client = FakeClient(socket_path="socket_path")
-        # WHEN
-        mapped = dcc_client.map_path(original_path)
-
-        # THEN
-        assert mapped == new_path
-        mock_write_to_pipe.assert_has_calls(
-            [
-                mock.call(
-                    mock_establish_named_pipe_connection(),
-                    json.dumps(
-                        {
-                            "method": "GET",
-                            "path": "/path_mapping",
-                            "params": json.dumps({"path": [original_path]}),
-                        }
-                    ),
-                ),
-            ]
-        )
-        mock_establish_named_pipe_connection().close.assert_called_once()
-
-    @pytest.mark.parametrize(
-        argnames="rules",
-        argvalues=[
-            (
-                [
-                    {
-                        "source_path_format": "one",
-                        "source_path": "here",
-                        "destination_os": "two",
-                        "destination_path": "there",
-                    }
-                ]
-            ),
-        ],
-    )
-    def test_path_mapping_rules(
-        self,
-        rules: _List[_Any],
-        patched_named_pipe_helper: Tuple[MagicMock, MagicMock, MagicMock],
-    ) -> None:
-        (
-            mock_write_to_pipe,
-            mock_establish_named_pipe_connection,
-            mock_read_from_pipe,
-        ) = patched_named_pipe_helper
-        body = json.dumps({"status": 200, "body": json.dumps({"path_mapping_rules": rules})})
-        mock_read_from_pipe.return_value = body
-
-        dcc_client = FakeClient(socket_path="socket_path")
+        mocked_HTTPConnection_getresponse.return_value.length = None
+        dcc_client = FakeClient("127.0.0.1:1234")
 
         # WHEN
-        expected = dcc_client.path_mapping_rules()
+        dcc_client._request_next_action()
 
         # THEN
-        assert len(expected) == len(rules)
-        for i in range(0, len(expected)):
-            assert _PathMappingRule(**rules[i]) == expected[i]
+        mocked_HTTPConnection_init.assert_called_once_with("127.0.0.1", 1234, timeout=None)
 
-        mock_write_to_pipe.assert_has_calls(
-            [
-                mock.call(
-                    mock_establish_named_pipe_connection(),
-                    json.dumps(
-                        {
-                            "method": "GET",
-                            "path": "/path_mapping_rules",
-                        }
-                    ),
-                ),
-            ]
-        )
-        mock_establish_named_pipe_connection().close.assert_called_once()
-
-    def test_path_mapping_rules_throws_nonvalid_json(
-        self,
-        patched_named_pipe_helper: Tuple[MagicMock, MagicMock, MagicMock],
-    ) -> None:
-        (
-            mock_write_to_pipe,
-            mock_establish_named_pipe_connection,
-            mock_read_from_pipe,
-        ) = patched_named_pipe_helper
-        # GIVEN
-
-        body = json.dumps({"status": 200, "body": "bad json"})
-        mock_read_from_pipe.return_value = body
-
-        client = FakeClient(socket_path="socket_path")
-
+    @mock.patch.object(http_client_interface._signal, "signal")
+    def test_registers_shutdown_signal(self, mocked_signal: mock.Mock) -> None:
         # WHEN
-        with pytest.raises(RuntimeError) as raised_err:
-            client.path_mapping_rules()
+        dcc_client = FakeClient("127.0.0.1:1234")
 
         # THEN
-        assert "Expected JSON string from /path_mapping_rules endpoint, but got error: " in str(
-            raised_err.value
-        )
+        expected = signal.SIGBREAK if OSName.is_windows() else signal.SIGTERM  # type: ignore[attr-defined]
+        mocked_signal.assert_called_once_with(expected, dcc_client.graceful_shutdown)
 
-        mock_write_to_pipe.assert_has_calls(
-            [
-                mock.call(
-                    mock_establish_named_pipe_connection(),
-                    json.dumps(
-                        {
-                            "method": "GET",
-                            "path": "/path_mapping_rules",
-                        }
-                    ),
-                ),
-            ]
-        )
-
-        mock_read_from_pipe.assert_called_once()
-        mock_establish_named_pipe_connection().close.assert_called_once()
-
-    @pytest.mark.parametrize(
-        "response_val, expected_error",
-        [
-            (
-                {"path_mapping_rules": "this-is-not-a-list"},
-                "Expected list for path_mapping_rules, but got: this-is-not-a-list",
-            ),
-            (
-                {"path_mapping_rules": ["not-a-rule-dict"]},
-                "Expected PathMappingRule object, but got: not-a-rule-dict",
-            ),
-        ],
-    )
-    def test_path_mapping_rules_throws_errors(
-        self,
-        response_val: Dict[str, str],
-        expected_error: str,
-        patched_named_pipe_helper: Tuple[MagicMock, MagicMock, MagicMock],
-    ) -> None:
-        (
-            mock_write_to_pipe,
-            mock_establish_named_pipe_connection,
-            mock_read_from_pipe,
-        ) = patched_named_pipe_helper
-        # GIVEN
-        body = json.dumps({"status": 200, "body": json.dumps(response_val)})
-        mock_read_from_pipe.return_value = body
-        client = FakeClient(socket_path="socket_path")
-
+    @mock.patch.object(http_client_interface._signal, "signal")
+    def test_does_not_register_signal_off_main_thread(self, mocked_signal: mock.Mock) -> None:
         # WHEN
-        with pytest.raises(RuntimeError) as raised_err:
-            client.path_mapping_rules()
+        thread = threading.Thread(target=FakeClient, args=("127.0.0.1:1234",))
+        thread.start()
+        thread.join()
 
         # THEN
-        assert expected_error in str(raised_err.value)
-        mock_write_to_pipe.assert_has_calls(
-            [
-                mock.call(
-                    mock_establish_named_pipe_connection(),
-                    json.dumps(
-                        {
-                            "method": "GET",
-                            "path": "/path_mapping_rules",
-                        }
-                    ),
-                ),
-            ]
-        )
-        mock_read_from_pipe.assert_called_once()
-        mock_establish_named_pipe_connection().close.assert_called_once()
+        mocked_signal.assert_not_called()
 
-    def test_map_path_error(
-        self,
-        patched_named_pipe_helper: Tuple[MagicMock, MagicMock, MagicMock],
-    ) -> None:
-        (
-            mock_write_to_pipe,
-            mock_establish_named_pipe_connection,
-            mock_read_from_pipe,
-        ) = patched_named_pipe_helper
-        ORIGINAL_PATH = "some/path"
-        REASON = "Could not process request."
-
-        body = json.dumps({"status": 500, "body": REASON})
-        mock_read_from_pipe.return_value = body
-
-        dcc_client = FakeClient(socket_path="socket_path")
-
+    def test_socket_path_is_deprecated_alias_of_server_path(self) -> None:
         # WHEN
-        with pytest.raises(RuntimeError) as exc_info:
-            dcc_client.map_path(ORIGINAL_PATH)
+        with pytest.warns(DeprecationWarning):
+            client = _ClientInterface.__new__(FakeClient)
+            _ClientInterface.__init__(client, None, socket_path="127.0.0.1:1234")  # type: ignore[arg-type]
 
         # THEN
-        mock_write_to_pipe.assert_has_calls(
-            [
-                mock.call(
-                    mock_establish_named_pipe_connection(),
-                    json.dumps(
-                        {
-                            "method": "GET",
-                            "path": "/path_mapping",
-                            "params": '{"path": ["some/path"]}',
-                        }
-                    ),
-                ),
-            ]
-        )
-        mock_read_from_pipe.assert_called_once()
-        mock_establish_named_pipe_connection().close.assert_called_once()
-        assert str(exc_info.value) == (
-            f"ERROR: Failed to get a mapped path for path '{ORIGINAL_PATH}'. "
-            f"Server response: Status: 500, Response: '{REASON}'"
-        )
+        assert client.server_path == "127.0.0.1:1234"
+        with pytest.warns(DeprecationWarning):
+            assert client.socket_path == "127.0.0.1:1234"  # type: ignore[attr-defined]
+        with pytest.warns(DeprecationWarning):
+            client.socket_path = "127.0.0.1:1"  # type: ignore[attr-defined]
+        assert client.server_path == "127.0.0.1:1"
 
-    def test_request_next_action(
-        self,
-        patched_named_pipe_helper: Tuple[MagicMock, MagicMock, MagicMock],
-    ) -> None:
-        (
-            mock_write_to_pipe,
-            mock_establish_named_pipe_connection,
-            mock_read_from_pipe,
-        ) = patched_named_pipe_helper
-
-        socket_path = "socket_path"
-        dcc_client = FakeClient(socket_path)
-        assert dcc_client.server_path == socket_path
-        body = json.dumps({"status": 200, "body": ""})
-        mock_read_from_pipe.return_value = body
-        status, reason, action = dcc_client._request_next_action()
-
-        assert action is None
-
-        a1 = _Action("a1")
-
-        body = json.dumps({"status": 200, "body": str(a1)})
-        mock_read_from_pipe.return_value = body
-
-        status, reason, action = dcc_client._request_next_action()
-
-        mock_write_to_pipe.assert_has_calls(
-            [
-                mock.call(
-                    mock_establish_named_pipe_connection(),
-                    json.dumps(
-                        {
-                            "method": "GET",
-                            "path": "/action",
-                        }
-                    ),
-                ),
-                mock.call(
-                    mock_establish_named_pipe_connection(),
-                    json.dumps(
-                        {
-                            "method": "GET",
-                            "path": "/action",
-                        }
-                    ),
-                ),
-            ]
-        )
-
-        assert len(mock_establish_named_pipe_connection().close.call_args_list) == 2
-
-        assert status == 200
-        assert reason == "OK"
-        assert str(action) == str(a1)
+    def test_rejects_both_server_path_and_socket_path(self) -> None:
+        # WHEN
+        with pytest.warns(DeprecationWarning), pytest.raises(ValueError):
+            _ClientInterface.__init__(
+                _ClientInterface.__new__(FakeClient), "127.0.0.1:1", socket_path="127.0.0.1:2"
+            )
 
 
 class TestPerformAction:
@@ -666,7 +417,7 @@ class TestPerformAction:
                 (200, "OK", a2),
             ],
         ):
-            dcc_client = FakeClient(socket_path="socket_path")
+            dcc_client = FakeClient("127.0.0.1:1234")
             dcc_client.poll()
 
             mocked_perform_action.assert_has_calls([mock.call(a1), mock.call(a2)])
@@ -680,14 +431,14 @@ class TestPerformAction:
         a1 = _Action("hello_world", {"arg1": "Hello!", "arg2": "How are you?"})
 
         with mock.patch.object(FakeClient, "hello_world") as mocked_hello_world:
-            dcc_client = FakeClient(socket_path="socket_path")
+            dcc_client = FakeClient("127.0.0.1:1234")
             dcc_client._perform_action(a1)
 
         mocked_hello_world.assert_called_once_with(a1.args)
 
     def test_perform_nonvalid_action(self, capsys: _CaptureFixture) -> None:
         a2 = _Action("nonvalid")
-        dcc_client = FakeClient(socket_path="socket_path")
+        dcc_client = FakeClient("127.0.0.1:1234")
         dcc_client._perform_action(a2)
 
         assert (

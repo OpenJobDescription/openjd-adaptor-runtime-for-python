@@ -1,17 +1,13 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 
-from openjd.adaptor_runtime._osname import OSName
-import pytest
-
-if OSName.is_windows():
-    pytest.skip("Posix-specific tests", allow_module_level=True)
-
 import json
 import os
 import socketserver
 from http import HTTPStatus
 from threading import Event
 from unittest.mock import MagicMock, PropertyMock, patch
+
+import pytest
 
 
 from openjd.adaptor_runtime._background import server_response, http_server
@@ -164,7 +160,7 @@ class TestBackgroundRequestHandler:
     def test_init_raises_when_server_is_incompatible(self, fake_server: socketserver.BaseServer):
         # WHEN
         with pytest.raises(TypeError) as raised_err:
-            BackgroundRequestHandler("".encode("utf-8"), "", fake_server)
+            BackgroundRequestHandler("".encode("utf-8"), ("", 0), fake_server)
 
         assert raised_err.match(
             f"Received incompatible server class. Expected {BackgroundHTTPServer.__name__}, "

@@ -6,14 +6,13 @@ import json
 import sys
 from http import HTTPStatus
 from time import sleep
-from typing import TYPE_CHECKING, Callable, Dict, Any, Optional, Union
+from typing import TYPE_CHECKING, Callable, Dict, Any, Optional
 
 from .._http import HTTPResponse
 
 if TYPE_CHECKING:  # pragma: no cover because pytest will think we should test for this.
     from openjd.adaptor_runtime_client import Action
     from ._adaptor_server import AdaptorServer
-    from ._win_adaptor_server import WinAdaptorServer
 
 
 class AdaptorServerResponseGenerator:
@@ -24,7 +23,7 @@ class AdaptorServerResponseGenerator:
 
     def __init__(
         self,
-        server: Union[AdaptorServer, WinAdaptorServer],
+        server: AdaptorServer,
         response_fn: Callable,
         query_string_params: Dict[str, Any],
     ) -> None:
@@ -32,12 +31,9 @@ class AdaptorServerResponseGenerator:
         Response generator
 
         Args:
-            server: The server used for communication. For Linux, this will
-                be a AdaptorServer instance.
+            server: The server used for communication.
             response_fn: The function used to return the result to the client.
-                For Linux, this will be an HTTPResponse instance.
             query_string_params: The request parameters sent by the client.
-                For Linux, these will be extracted from the URL.
         """
         self.server = server
         self.response_method = response_fn
