@@ -370,6 +370,20 @@ class TestClientInterface:
         mocked_signal.assert_called_once_with(expected, dcc_client.graceful_shutdown)
 
     @mock.patch.object(http_client_interface._signal, "signal")
+    def test_ignores_signal_error_in_sub_interpreter(self, mocked_signal: mock.Mock) -> None:
+        # GIVEN
+        mocked_signal.side_effect = ValueError(
+            "signal only works in main thread of the main interpreter"
+        )
+
+        # WHEN
+        dcc_client = FakeClient("127.0.0.1:1234")
+
+        # THEN
+        assert dcc_client.server_path == "127.0.0.1:1234"
+        mocked_signal.assert_called_once()
+
+    @mock.patch.object(http_client_interface._signal, "signal")
     def test_does_not_register_signal_off_main_thread(self, mocked_signal: mock.Mock) -> None:
         # WHEN
         thread = threading.Thread(target=FakeClient, args=("127.0.0.1:1234",))

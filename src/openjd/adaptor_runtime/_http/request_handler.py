@@ -18,7 +18,9 @@ class RequestHandler(server.BaseHTTPRequestHandler):
     Class that handles HTTP requests to a LoopbackHTTPServer.
 
     Requests that come from a web browser are rejected, so that a web page cannot reach the server
-    through the loopback address. Any other process on the host can send requests.
+    through the loopback address. Any other process on the host can send requests. Browsers that send
+    neither Origin nor Sec-Fetch-* headers (such as Safari before 16.4) are only stopped by the Host
+    check when the page uses a host name other than the loopback address.
     """
 
     # Headers that browsers add to requests and other HTTP clients don't.
@@ -88,16 +90,14 @@ class RequestHandler(server.BaseHTTPRequestHandler):
             return f"it has browser headers {browser_headers}"
         # A web page that resolves its own host name to the loopback address still sends its
         # host name, so this rejects DNS rebinding.
-        expected_host = self.server.address  # type: ignore[attr-defined]
+        # The local end of the connection is the address the client connected to.
+        expected_host = "%s:%d" % self.connection.getsockname()[:2]
         if self.headers.get("Host") != expected_host:
             return f"its Host header is not {expected_host}"
         return None
 
     def _respond(self, response: HTTPResponse) -> None:
-        if response.status < 400:
-            self.send_response(response.status)
-        else:
-            self.send_error(response.status)
+        self.send_response(response.status)
         path_to_log = self.path.replace("\r\n", "").replace("\n", "")
         _logger.debug(f"Sending status code {response.status} for request to {path_to_log}")
 
@@ -107,6 +107,7 @@ class RequestHandler(server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
         else:
+            self.send_header("Content-Length", "0")
             self.end_headers()
 
 

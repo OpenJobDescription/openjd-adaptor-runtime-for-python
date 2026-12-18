@@ -19,6 +19,7 @@ import psutil
 import pytest
 
 import openjd.adaptor_runtime._entrypoint as runtime_entrypoint
+from openjd.adaptor_runtime.adaptors import AdaptorState
 from openjd.adaptor_runtime._background.frontend_runner import (
     FrontendRunner,
     HTTPError,
@@ -243,7 +244,6 @@ class TestDaemonMode:
             initialized_setup: tuple[FrontendRunner, psutil.Process],
             connection_file_path: pathlib.Path,
             headers: dict[str, str],
-            caplog: pytest.LogCaptureFixture,
         ) -> None:
             # GIVEN
             frontend, _ = initialized_setup
@@ -260,8 +260,9 @@ class TestDaemonMode:
             # THEN
             assert response.status == HTTPStatus.FORBIDDEN
             # The rejected request did not start the adaptor, and the frontend still works.
-            frontend._heartbeat()
-            assert "on_start" not in caplog.text
+            heartbeat = frontend._heartbeat()
+            assert heartbeat.state == AdaptorState.NOT_STARTED
+            assert "on_start" not in heartbeat.output.output
 
         def test_accepts_frontend_request(
             self, initialized_setup: tuple[FrontendRunner, psutil.Process]

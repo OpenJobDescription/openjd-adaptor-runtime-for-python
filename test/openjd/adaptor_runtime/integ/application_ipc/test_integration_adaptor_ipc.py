@@ -236,6 +236,36 @@ class TestAdaptorIPC:
         # THEN
         assert response.status == 501
 
+    def test_error_response_has_its_body(self, running_server: _AdaptorServer):
+        # GIVEN
+        host, port = running_server.server_path.rsplit(":", 1)
+        conn = _http_client.HTTPConnection(host, int(port), timeout=5)
+
+        # WHEN
+        conn.request("GET", "/path_mapping")
+        response = conn.getresponse()
+        body = response.read()
+        conn.close()
+
+        # THEN
+        assert response.status == 400
+        assert body == b"Missing path in query string."
+
+    def test_map_path_while_waiting_for_action(self, running_server: _AdaptorServer):
+        # GIVEN
+        client = _FakeAppClient(running_server.server_path)
+        waiting = _threading.Thread(target=client._request_next_action)
+        waiting.start()
+
+        # WHEN
+        mapped = client.map_path("Z:\\asset_storage1\\file.ma")
+
+        # THEN
+        assert mapped == "/mnt/shared/asset_storage1/file.ma"
+        running_server.actions_queue.enqueue_action(_Action("close"))
+        waiting.join(timeout=5)
+        assert not waiting.is_alive()
+
     @pytest.mark.parametrize(
         "headers",
         [

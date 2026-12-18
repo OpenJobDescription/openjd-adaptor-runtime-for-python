@@ -45,7 +45,11 @@ class HTTPClientInterface(BaseClientInterface):
         if _threading.current_thread() is _threading.main_thread():
             # NOTE: The signals SIGKILL and SIGSTOP cannot be caught, blocked, or ignored.
             # Reference: https://man7.org/linux/man-pages/man7/signal.7.html
-            _signal.signal(_SHUTDOWN_SIGNAL, self.graceful_shutdown)
+            try:
+                _signal.signal(_SHUTDOWN_SIGNAL, self.graceful_shutdown)
+            except ValueError:
+                # Raised in the main thread of a sub-interpreter, which can't handle signals.
+                pass
 
     @property
     def socket_path(self):

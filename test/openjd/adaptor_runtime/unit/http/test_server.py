@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import socket
 import threading
+import time
 from http import HTTPStatus
 from http.client import HTTPConnection
 from typing import Generator
@@ -22,6 +23,17 @@ from openjd.adaptor_runtime._osname import OSName
 
 class _TestResource(ResourceRequestHandler):
     """Base class of the endpoints that _EchoRequestHandler serves."""
+
+
+class _WaitResource(_TestResource):
+    """Waits until released, like GET /action does until an action is queued."""
+
+    path = "/wait"
+    release = threading.Event()
+
+    def get(self) -> HTTPResponse:
+        _WaitResource.release.wait(timeout=10)
+        return HTTPResponse(HTTPStatus.OK, "released")
 
 
 class _EchoResource(_TestResource):
@@ -58,6 +70,11 @@ def _address(server: LoopbackHTTPServer) -> tuple[str, int]:
 
 def _connect(server: LoopbackHTTPServer) -> HTTPConnection:
     return HTTPConnection(*_address(server), timeout=5)
+
+
+def _connect_to(server_path: str) -> HTTPConnection:
+    host, port = server_path.rsplit(":", 1)
+    return HTTPConnection(host, int(port), timeout=5)
 
 
 class TestLoopbackHTTPServer:
@@ -164,7 +181,6 @@ class TestLoopbackHTTPServer:
         assert response.status == HTTPStatus.FORBIDDEN
         mock_put.assert_not_called()
 
-    @patch.object(RequestHandler, "timeout", 0.5)
     def test_stalled_connection_does_not_block_other_requests(
         self, server: LoopbackHTTPServer
     ) -> None:
@@ -183,6 +199,87 @@ class TestLoopbackHTTPServer:
             assert response.read() == b"hello"
         finally:
             stalled.close()
+
+    @patch.object(RequestHandler, "timeout", 0.5)
+    def test_stalled_connection_is_closed_after_timeout(self, server: LoopbackHTTPServer) -> None:
+        # GIVEN
+        stalled = socket.create_connection(_address(server), timeout=5)
+        stalled.sendall(b"GET /echo?text=")  # Never finishes the request line
+
+        # WHEN
+        received = stalled.recv(1024)
+
+        # THEN
+        assert received == b""  # The server closed the connection
+        stalled.close()
+
+    def test_waiting_request_does_not_block_other_requests(
+        self, server: LoopbackHTTPServer
+    ) -> None:
+        # GIVEN
+        _WaitResource.release.clear()
+        waiting = _connect(server)
+        waiting.request("GET", "/wait")
+        conn = _connect(server)
+
+        # WHEN
+        conn.request("GET", "/echo?text=hello")
+        response = conn.getresponse()
+
+        # THEN
+        try:
+            assert response.status == HTTPStatus.OK
+            assert response.read() == b"hello"
+        finally:
+            _WaitResource.release.set()
+        assert waiting.getresponse().read() == b"released"
+
+    def test_shutdown_does_not_wait_for_waiting_request(self) -> None:
+        # GIVEN
+        _WaitResource.release.clear()
+        server = LoopbackHTTPServer(_EchoRequestHandler)
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        waiting = _connect(server)
+        waiting.request("GET", "/wait")
+
+        # WHEN
+        start = time.monotonic()
+        server.shutdown()
+        thread.join()
+
+        # THEN
+        try:
+            assert time.monotonic() - start < 5
+        finally:
+            _WaitResource.release.set()
+            waiting.close()
+
+    def test_host_check_uses_bound_address(self, server: LoopbackHTTPServer) -> None:
+        # GIVEN
+        address = server.server_path
+        server.server_path = "127.0.0.1:1"
+        conn = _connect_to(address)
+
+        # WHEN
+        conn.request("GET", "/echo?text=hello")
+        response = conn.getresponse()
+
+        # THEN
+        assert response.status == HTTPStatus.OK
+
+    def test_error_response_has_its_body(self, server: LoopbackHTTPServer) -> None:
+        # GIVEN
+        conn = _connect(server)
+
+        # WHEN
+        conn.request("GET", "/echo?text=hello", headers={"Origin": "null"})
+        response = conn.getresponse()
+
+        # THEN
+        assert response.status == HTTPStatus.FORBIDDEN
+        assert response.getheader("Content-Length") == "0"
+        assert response.read() == b""
 
     def test_shutdown_closes_the_port(self) -> None:
         # GIVEN

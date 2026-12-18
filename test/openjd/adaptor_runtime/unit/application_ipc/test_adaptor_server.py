@@ -28,4 +28,3 @@ class TestAdaptorServer:
         # THEN
         assert socket_path == f"127.0.0.1:{server.server_address[1]}"
         assert server.server_path == "127.0.0.1:1"
-        assert server.address == socket_path

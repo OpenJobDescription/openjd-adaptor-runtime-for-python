@@ -68,12 +68,14 @@ class TestRequestHandler:
         assert "Failed to handle request: " in caplog.text
         mock_respond.assert_called_once_with(HTTPResponse(HTTPStatus.INTERNAL_SERVER_ERROR))
 
+    @patch.object(BackgroundRequestHandler, "send_header")
     @patch.object(BackgroundRequestHandler, "send_response")
     @patch.object(BackgroundRequestHandler, "end_headers")
     def test_respond_with_success(
         self,
         mock_end_headers: MagicMock,
         mock_send_response: MagicMock,
+        mock_send_header: MagicMock,
         fake_request_handler: BackgroundRequestHandler,
     ):
         # GIVEN
@@ -86,12 +88,14 @@ class TestRequestHandler:
         mock_send_response.assert_called_once_with(response.status)
         mock_end_headers.assert_called_once()
 
-    @patch.object(BackgroundRequestHandler, "send_error")
+    @patch.object(BackgroundRequestHandler, "send_header")
+    @patch.object(BackgroundRequestHandler, "send_response")
     @patch.object(BackgroundRequestHandler, "end_headers")
     def test_respond_with_error(
         self,
         mock_end_headers: MagicMock,
-        mock_send_error: MagicMock,
+        mock_send_response: MagicMock,
+        mock_send_header: MagicMock,
         fake_request_handler: BackgroundRequestHandler,
     ):
         # GIVEN
@@ -101,7 +105,8 @@ class TestRequestHandler:
         fake_request_handler._respond(response)
 
         # THEN
-        mock_send_error.assert_called_once_with(response.status)
+        mock_send_response.assert_called_once_with(response.status)
+        mock_send_header.assert_called_once_with("Content-Length", "0")
         mock_end_headers.assert_called_once()
 
     @patch.object(BackgroundRequestHandler, "send_header")
@@ -146,7 +151,8 @@ class TestRejectionReason:
     def mock_handler(self) -> MagicMock:
         mock_handler = MagicMock(spec=RequestHandler)
         mock_handler._BROWSER_HEADERS = RequestHandler._BROWSER_HEADERS
-        mock_handler.server = MagicMock(address="127.0.0.1:1234")
+        mock_handler.connection = MagicMock()
+        mock_handler.connection.getsockname.return_value = ("127.0.0.1", 1234)
         return mock_handler
 
     def test_accepts_request_to_server_address(self, mock_handler: MagicMock) -> None:

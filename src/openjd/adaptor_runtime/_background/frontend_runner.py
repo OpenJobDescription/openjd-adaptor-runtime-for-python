@@ -217,7 +217,7 @@ class FrontendRunner:
         self._heartbeat()
         _logger.info("Connected successfully")
 
-        # Output the socket path to the environment via OpenJD environments
+        # Output the server address to the environment via OpenJD environments
         _logger.info(
             f"{_OPENJD_ENV_STDOUT_PREFIX}{_OPENJD_ADAPTOR_SOCKET_ENV}={self.connection_settings.socket}"
         )

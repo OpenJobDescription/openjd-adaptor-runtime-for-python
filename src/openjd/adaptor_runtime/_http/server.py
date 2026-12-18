@@ -9,15 +9,17 @@ from typing import Any
 LOOPBACK_HOST = "127.0.0.1"
 
 
-class LoopbackHTTPServer(socketserver.TCPServer):
+class LoopbackHTTPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     """
     Server that listens on a port the OS picks on the IPv4 loopback address.
 
-    server_path is the "host:port" address that clients connect to.
+    server_path is the "host:port" address that clients connect to. Each request is handled on its
+    own thread, so a request that waits (such as GET /action) does not hold up other requests.
     """
 
-    address: str
-    """The "host:port" address the server is bound to."""
+    # Request threads don't keep the process alive, and closing the server doesn't wait for them.
+    daemon_threads = True
+    block_on_close = False
 
     # The port is picked by the OS, so there is never a reason to reuse one. On Windows,
     # SO_REUSEADDR would also let another socket bind the same port.
@@ -25,8 +27,7 @@ class LoopbackHTTPServer(socketserver.TCPServer):
 
     def __init__(self, handler_class: Any) -> None:
         super().__init__((LOOPBACK_HOST, 0), handler_class)
-        self.address = "%s:%d" % self.socket.getsockname()[:2]
-        self.server_path = self.address
+        self.server_path = "%s:%d" % self.socket.getsockname()[:2]
 
     def server_bind(self) -> None:
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):  # pragma: is-posix
