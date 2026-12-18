@@ -195,7 +195,8 @@ class TestLoopbackHTTPServer:
 
         # THEN
         assert '"GET /echo?text=hello HTTP/1.1" 200' in caplog.text
-        assert "GET /echo" not in capsys.readouterr().err
+        # http.server writes its access log to stderr as "<host> - - [<date>] <request>"
+        assert "127.0.0.1 - - [" not in capsys.readouterr().err
 
     def test_unknown_path_is_not_implemented(self, server: LoopbackHTTPServer) -> None:
         # GIVEN

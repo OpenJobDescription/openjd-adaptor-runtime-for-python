@@ -37,8 +37,12 @@ else:
 
 from AdaptorExample import AdaptorExample  # noqa: E402
 
-# How long the frontend may take to report that the backend is gone.
+# How long the backend may take to answer the frontend.
 _FAIL_FAST_S = 2.0
+
+# How long the frontend may take to report that the backend is gone. Windows retries a connection
+# to a closed port for about 2 seconds before it is refused.
+_BACKEND_GONE_S = 5.0
 
 
 @pytest.fixture(autouse=True)
@@ -89,7 +93,7 @@ class TestBackendKilled:
             frontend._heartbeat()
 
         # THEN
-        assert time.monotonic() - start < _FAIL_FAST_S
+        assert time.monotonic() - start < _BACKEND_GONE_S
 
     def test_run_fails_fast_when_killed_mid_run(
         self, backend: tuple[FrontendRunner, psutil.Process]
@@ -97,12 +101,12 @@ class TestBackendKilled:
         # GIVEN
         frontend, backend_proc = backend
         frontend.start()
-        errors: list[BaseException] = []
+        errors: list[Exception] = []
 
         def run() -> None:
             try:
                 frontend.run({"one": 1})
-            except BaseException as e:
+            except Exception as e:
                 errors.append(e)
 
         run_thread = threading.Thread(target=run)
@@ -111,7 +115,7 @@ class TestBackendKilled:
 
         # WHEN
         _kill_tree(backend_proc)
-        run_thread.join(timeout=frontend._timeout_s + _FAIL_FAST_S)
+        run_thread.join(timeout=frontend._timeout_s + _BACKEND_GONE_S)
 
         # THEN
         assert not run_thread.is_alive(), "run() hung after the backend was killed"
@@ -152,7 +156,7 @@ class TestMisbehavingConnections:
         ids=[
             "idle",
             "partial headers",
-            "short body",
+            "short body without a server ID",
             "garbage",
             "huge request line",
             "too many headers",
@@ -166,12 +170,8 @@ class TestMisbehavingConnections:
         with _connect(frontend) as sock:
             sock.sendall(payload)
 
-            # WHEN
-            start = time.monotonic()
-            frontend._heartbeat()
-
             # THEN
-            assert time.monotonic() - start < _FAIL_FAST_S
+            _assert_served(frontend)
 
     def test_serves_frontend_with_many_idle_connections(
         self, backend: tuple[FrontendRunner, psutil.Process]
@@ -180,12 +180,8 @@ class TestMisbehavingConnections:
         frontend, _ = backend
         socks = [_connect(frontend) for _ in range(200)]
         try:
-            # WHEN
-            start = time.monotonic()
-            frontend._heartbeat()
-
             # THEN
-            assert time.monotonic() - start < _FAIL_FAST_S
+            _assert_served(frontend)
         finally:
             for sock in socks:
                 sock.close()
@@ -199,8 +195,20 @@ class TestMisbehavingConnections:
             with _connect(frontend) as sock:
                 sock.sendall(_request(frontend, "PUT", "/run", body=b'{"one": 1}')[:-5])
 
-        # WHEN
-        frontend._heartbeat()
+        # THEN
+        _assert_served(frontend)
+
+    def test_serves_frontend_while_request_body_stalls(
+        self, backend: tuple[FrontendRunner, psutil.Process]
+    ) -> None:
+        # GIVEN
+        frontend, _ = backend
+        with _connect(frontend) as sock:
+            sock.sendall(_request(frontend, "PUT", "/run", body=b'{"one": 1}')[:-5])
+            time.sleep(0.2)  # Let the request reach the backend
+
+            # THEN
+            _assert_served(frontend)
 
     def test_serves_frontend_when_clients_never_read_responses(
         self, backend: tuple[FrontendRunner, psutil.Process]
@@ -212,12 +220,8 @@ class TestMisbehavingConnections:
             for sock in socks:
                 sock.sendall(_request(frontend, "GET", "/heartbeat"))
 
-            # WHEN
-            start = time.monotonic()
-            frontend._heartbeat()
-
             # THEN
-            assert time.monotonic() - start < _FAIL_FAST_S
+            _assert_served(frontend)
         finally:
             for sock in socks:
                 sock.close()
@@ -249,8 +253,17 @@ class TestMisbehavingConnections:
             frontend.shutdown()
 
             # THEN
-            backend_proc.wait(timeout=_FAIL_FAST_S)
+            backend_proc.wait(timeout=_BACKEND_GONE_S)
         assert not connection_file_path.exists()
+
+
+def _assert_served(frontend: FrontendRunner) -> None:
+    """Asserts the backend answers the frontend's heartbeats and commands promptly."""
+    start = time.monotonic()
+    frontend._heartbeat()
+    # /cancel changes no state when nothing is running, but it takes the same lock as /run
+    frontend._send_request("PUT", "/cancel")
+    assert time.monotonic() - start < _FAIL_FAST_S
 
 
 def _address(frontend: FrontendRunner) -> tuple[str, int, str]:
@@ -289,5 +302,5 @@ def _kill_tree(proc: psutil.Process) -> None:
         try:
             p.kill()
         except psutil.NoSuchProcess:
-            pass
+            pass  # It already exited
     psutil.wait_procs([proc, *children], timeout=5)

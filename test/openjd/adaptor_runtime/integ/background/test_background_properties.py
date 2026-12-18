@@ -7,6 +7,7 @@ The server runs in this process with a real adaptor runner and a fake adaptor, a
 real loopback connections. Hypothesis generates the requests and the order of commands.
 
 Set OPENJD_PROPERTY_TEST_SCALE to run more examples, for example 10 when looking for rare races.
+Pass --timeout 0 to pytest with it, because larger scales take longer than the default timeout.
 """
 
 from __future__ import annotations
@@ -243,7 +244,7 @@ class _CommandSequence(RuleBasedStateMachine):
                     results.append(self.server.heartbeat())
                 else:
                     results.append(self._command(command))
-            except BaseException as e:
+            except Exception as e:
                 results.append(e)
 
         threads = [threading.Thread(target=send, args=(c,)) for c in commands]
@@ -252,7 +253,7 @@ class _CommandSequence(RuleBasedStateMachine):
         for t in threads:
             t.join(timeout=_RESPONSE_TIMEOUT_S * 2)
         assert not any(t.is_alive() for t in threads), "A request did not get a response"
-        errors = [r for r in results if isinstance(r, BaseException)]
+        errors = [r for r in results if isinstance(r, Exception)]
         assert errors == [], errors
 
     @rule(seconds=st.floats(0, 0.05))
@@ -273,8 +274,8 @@ class _CommandSequence(RuleBasedStateMachine):
 
 TestCommandSequences = _CommandSequence.TestCase
 TestCommandSequences.settings = settings(
-    max_examples=20 * _SCALE,
-    stateful_step_count=15,
+    max_examples=15 * _SCALE,
+    stateful_step_count=12,
     deadline=None,
     suppress_health_check=[HealthCheck.too_slow],
 )

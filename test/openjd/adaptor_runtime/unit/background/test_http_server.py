@@ -5,7 +5,9 @@ import os
 import select
 import socket
 import socketserver
+import struct
 import threading
+import time
 from http import HTTPStatus
 from threading import Event
 from typing import Generator
@@ -901,3 +903,63 @@ class TestRequestOrdering:
             sock.close()
             server.shutdown()
             thread.join()
+
+    def test_shutdown_is_signaled_when_response_cannot_be_sent(
+        self, server: BackgroundHTTPServer
+    ) -> None:
+        # GIVEN
+        host, port = server.socket.getsockname()[:2]
+        server._put_lock.acquire()  # A PUT is in progress
+        try:
+            sock = socket.create_connection((host, port), timeout=5)
+            sock.sendall(
+                (
+                    f"PUT /shutdown HTTP/1.1\r\nHost: {host}:{port}\r\n"
+                    f"{SERVER_ID_HEADER}: {server.server_id}\r\nContent-Length: 0\r\n\r\n"
+                ).encode()
+            )
+            time.sleep(0.2)  # Let the request reach the server
+            # Reset the connection, as a frontend that is killed does
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            sock.close()
+        finally:
+            # WHEN
+            server._put_lock.release()
+
+        # THEN
+        assert server._shutdown_event.wait(timeout=5)
+
+    def test_rejected_shutdown_is_not_signaled(self, server: BackgroundHTTPServer) -> None:
+        # GIVEN
+        conn = http_connection(server.server_path.rpartition("/")[0] + "/another-server", timeout=5)
+
+        # WHEN
+        conn.request("PUT", "/shutdown")
+        status = conn.getresponse().status
+        conn.close()
+
+        # THEN
+        assert status == HTTPStatus.MISDIRECTED_REQUEST
+        assert not server._shutdown_event.is_set()
+
+    def test_put_does_not_wait_for_put_with_stalled_body(
+        self, server: BackgroundHTTPServer
+    ) -> None:
+        # GIVEN
+        host, port = server.socket.getsockname()[:2]
+        with socket.create_connection((host, port), timeout=5) as sock:
+            sock.sendall(
+                (
+                    f"PUT /run HTTP/1.1\r\nHost: {host}:{port}\r\n"
+                    f"{SERVER_ID_HEADER}: {server.server_id}\r\nContent-Length: 100\r\n\r\n{{"
+                ).encode()
+            )
+            time.sleep(0.2)  # Let the request reach the server
+
+            # WHEN
+            start = time.monotonic()
+            status = self._send(server, "PUT", "/cancel")
+
+            # THEN
+            assert status == HTTPStatus.OK
+            assert time.monotonic() - start < 2

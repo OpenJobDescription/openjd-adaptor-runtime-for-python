@@ -121,6 +121,9 @@ class RequestHandler(server.BaseHTTPRequestHandler):
                 return True
             # The connection is readable but the client sends nothing more, so it has closed.
             return self.connection.recv(1, socket.MSG_PEEK) != b""
+        except ValueError:  # pragma: no cover
+            # select() can't check file descriptors above FD_SETSIZE, so assume the client waits.
+            return True
         except OSError:
             return False
 

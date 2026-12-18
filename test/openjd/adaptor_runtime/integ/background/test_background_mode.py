@@ -104,9 +104,11 @@ class TestDaemonMode:
         connection_settings = ConnectionSettingsFileLoader(connection_file_path).load()
         host, port = _host_and_port(connection_settings.socket)
         assert host == "127.0.0.1"
+        # On Windows, a virtual environment's python.exe runs the interpreter in a child process.
         assert any(
             conn.laddr == (host, port) and conn.status == psutil.CONN_LISTEN
-            for conn in backend_proc.net_connections(kind="tcp4")
+            for proc in [backend_proc, *backend_proc.children(recursive=True)]
+            for conn in proc.net_connections(kind="tcp4")
         )
 
     def test_shutdown(

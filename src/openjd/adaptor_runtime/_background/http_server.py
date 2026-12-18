@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import socketserver
+import urllib.parse as urllib_parse
 from threading import Event, Lock
 from .server_response import ServerResponseGenerator, AsyncFutureRunner
 from ..adaptors import AdaptorRunner
@@ -36,8 +37,8 @@ class BackgroundHTTPServer(LoopbackHTTPServer):
         self._shutdown_requested = Event()
         self._future_runner = AsyncFutureRunner()
         self._log_buffer = log_buffer
-        # Held while a PUT request is handled, so that state changes such as /run and /cancel are
-        # handled one at a time and in order.
+        # Held while a PUT request changes state, so that state changes such as /run and /cancel
+        # are handled one at a time and in order.
         self._put_lock = Lock()
 
 
@@ -64,10 +65,23 @@ class BackgroundRequestHandler(RequestHandler):
         )
 
     def do_PUT(self) -> None:
-        with self.server._put_lock:  # type: ignore[attr-defined]
-            super().do_PUT()
-            if self.server._shutdown_requested.is_set():  # type: ignore[attr-defined]
-                self.server._shutdown_event.set()  # type: ignore[attr-defined]
+        server: BackgroundHTTPServer = self.server  # type: ignore[assignment]
+        handler = self._handlers.get(urllib_parse.urlparse(self.path).path, self._DEFAULT_HANDLER)
+
+        def put() -> HTTPResponse:
+            # Read the body first, so that a client that is slow to send it doesn't hold up
+            # other requests.
+            handler.body
+            with server._put_lock:
+                return handler.put()
+
+        try:
+            self._do_request(put)
+        finally:
+            # Shut down only after the response is sent, or failed to send, so that the backend
+            # doesn't exit before the frontend gets its response.
+            if isinstance(handler, ShutdownHandler) and server._shutdown_requested.is_set():
+                server._shutdown_event.set()
 
 
 class BackgroundResourceRequestHandler(ResourceRequestHandler):

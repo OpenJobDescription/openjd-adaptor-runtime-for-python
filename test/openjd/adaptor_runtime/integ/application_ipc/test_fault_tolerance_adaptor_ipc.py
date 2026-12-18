@@ -99,7 +99,16 @@ class _Client:
         return "\n".join(self.lines)
 
     def kill(self) -> None:
-        self.proc.kill()
+        # On Windows, a virtual environment's python.exe runs the interpreter in a child process,
+        # so kill the whole tree.
+        procs = [psutil.Process(self.proc.pid)]
+        procs += procs[0].children(recursive=True)
+        for p in procs:
+            try:
+                p.kill()
+            except psutil.NoSuchProcess:
+                pass  # It already exited
+        psutil.wait_procs(procs, timeout=5)
         self.proc.wait(timeout=5)
 
 
@@ -125,9 +134,10 @@ def _wait_for_waiting_request(
     port = server.socket.getsockname()[1]
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
+        # The server end of the connection is in this process
         if any(
-            conn.raddr and conn.raddr[1] == port and conn.status == psutil.CONN_ESTABLISHED
-            for conn in psutil.Process(client.proc.pid).net_connections(kind="tcp4")
+            conn.laddr[1] == port and conn.raddr and conn.status == psutil.CONN_ESTABLISHED
+            for conn in psutil.Process().net_connections(kind="tcp4")
         ):
             time.sleep(0.2)  # Let the request reach the action queue
             return
@@ -173,10 +183,10 @@ class TestServerGone:
 
         # THEN
         try:
-            returncode = client.proc.wait(timeout=_FAIL_FAST_S)
+            client.proc.wait(timeout=_FAIL_FAST_S)
         except subprocess.TimeoutExpired:
             pytest.fail("The client hung after the server shut down")
-        assert returncode != 0
+        assert client.proc.returncode != 0
 
     def test_client_exits_when_server_is_not_listening(self, clients: list[_Client]) -> None:
         # GIVEN
