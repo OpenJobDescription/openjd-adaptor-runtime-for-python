@@ -1,6 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 
 import json
+import threading
 from http import HTTPStatus as _HTTPStatus
 from unittest.mock import MagicMock, Mock, PropertyMock, patch
 from urllib.parse import urlencode
@@ -137,6 +138,7 @@ class TestActionEndpoint:
         mock_request_handler = MagicMock()
         mock_server = MagicMock(spec=_AdaptorServer)
         mock_server.actions_queue = _ActionsQueue()
+        mock_server.closing = threading.Event()
         mock_request_handler.server = mock_server
 
         a1 = _Action("a1", {"arg1": "val1"})

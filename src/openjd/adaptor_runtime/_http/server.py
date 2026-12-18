@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import socket
 import socketserver
+import threading
 import uuid
 from typing import Any
 
@@ -32,6 +33,8 @@ class LoopbackHTTPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
         super().__init__((LOOPBACK_HOST, 0), handler_class)
         self.server_id = uuid.uuid4().hex
         self.server_path = "%s:%d/%s" % (*self.socket.getsockname()[:2], self.server_id)
+        # Set when the server starts shutting down, so that requests that wait can stop waiting.
+        self.closing = threading.Event()
 
     def server_bind(self) -> None:
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):  # pragma: is-posix
@@ -40,5 +43,6 @@ class LoopbackHTTPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
         super().server_bind()
 
     def shutdown(self) -> None:
+        self.closing.set()
         super().shutdown()
         self.server_close()

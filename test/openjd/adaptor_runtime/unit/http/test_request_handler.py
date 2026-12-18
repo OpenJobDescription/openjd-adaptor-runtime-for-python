@@ -1,7 +1,10 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 
+import select
+import socket
 from http import HTTPStatus
 from http.client import HTTPMessage
+from typing import Generator
 from unittest.mock import MagicMock, Mock, patch
 
 import pytest
@@ -269,3 +272,61 @@ class TestDoRequest:
         mock_handler._respond.assert_called_once_with(
             HTTPResponse(HTTPStatus.MISDIRECTED_REQUEST, "This request is for another server.")
         )
+
+
+class TestClientConnected:
+    @pytest.fixture
+    def connection(self) -> Generator[tuple[socket.socket, socket.socket], None, None]:
+        server_end, client_end = socket.socketpair()
+        yield server_end, client_end
+        server_end.close()
+        client_end.close()
+
+    def _handler(self, server_end: socket.socket) -> MagicMock:
+        handler = MagicMock(spec=RequestHandler)
+        handler.connection = server_end
+        return handler
+
+    def test_true_while_client_waits(self, connection: tuple[socket.socket, socket.socket]) -> None:
+        # GIVEN
+        server_end, _ = connection
+
+        # THEN
+        assert RequestHandler.client_connected(self._handler(server_end))
+
+    def test_true_when_client_sent_more_data(
+        self, connection: tuple[socket.socket, socket.socket]
+    ) -> None:
+        # GIVEN
+        server_end, client_end = connection
+        client_end.sendall(b"GET")
+
+        # THEN
+        assert RequestHandler.client_connected(self._handler(server_end))
+        assert server_end.recv(3) == b"GET", "The check consumed the client's data"
+
+    def test_false_when_client_closed(
+        self, connection: tuple[socket.socket, socket.socket]
+    ) -> None:
+        # GIVEN
+        server_end, client_end = connection
+        client_end.close()
+
+        # THEN
+        assert not RequestHandler.client_connected(self._handler(server_end))
+
+    def test_false_when_connection_fails(
+        self, connection: tuple[socket.socket, socket.socket]
+    ) -> None:
+        # GIVEN
+        server_end, _ = connection
+        handler = self._handler(server_end)
+        handler.connection = MagicMock(spec=socket.socket)
+        handler.connection.recv.side_effect = ConnectionResetError()
+
+        # WHEN
+        with patch.object(select, "select", return_value=([handler.connection], [], [])):
+            connected = RequestHandler.client_connected(handler)
+
+        # THEN
+        assert not connected

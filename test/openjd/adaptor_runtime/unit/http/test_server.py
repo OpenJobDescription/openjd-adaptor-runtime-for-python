@@ -360,3 +360,17 @@ class TestLoopbackHTTPServer:
         # THEN
         with pytest.raises(ConnectionRefusedError):
             socket.create_connection(address, timeout=5).close()
+
+    def test_shutdown_signals_closing(self) -> None:
+        # GIVEN
+        server = LoopbackHTTPServer(_EchoRequestHandler)
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        assert not server.closing.is_set()
+
+        # WHEN
+        server.shutdown()
+        thread.join()
+
+        # THEN
+        assert server.closing.is_set()

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import abc
 import logging
+import select
+import socket
 import socketserver
 import urllib.parse as urllib_parse
 from dataclasses import dataclass
@@ -108,6 +110,19 @@ class RequestHandler(server.BaseHTTPRequestHandler):
         if self.headers.get("Host") != expected_host:
             return f"its Host header is not {expected_host}"
         return None
+
+    def client_connected(self) -> bool:
+        """
+        Returns whether the client is still connected. Only call this while the request is
+        waiting for something to respond with, because the client sends nothing more until then.
+        """
+        try:
+            if not select.select([self.connection], [], [], 0)[0]:
+                return True
+            # The connection is readable but the client sends nothing more, so it has closed.
+            return self.connection.recv(1, socket.MSG_PEEK) != b""
+        except OSError:
+            return False
 
     def _respond(self, response: HTTPResponse) -> None:
         self.send_response(response.status)

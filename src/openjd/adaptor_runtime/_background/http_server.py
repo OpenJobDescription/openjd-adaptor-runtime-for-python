@@ -21,11 +21,6 @@ class BackgroundHTTPServer(LoopbackHTTPServer):
     This server stores the stateful information of the adaptor backend.
     """
 
-    # Wait for in-flight requests on close so that the backend does not exit before it sends
-    # its response to /shutdown. Requests here are short and bounded by the handler timeout.
-    daemon_threads = False
-    block_on_close = True
-
     def __init__(
         self,
         adaptor_runner: AdaptorRunner,
@@ -36,6 +31,9 @@ class BackgroundHTTPServer(LoopbackHTTPServer):
         super().__init__(BackgroundRequestHandler)
         self._adaptor_runner = adaptor_runner
         self._shutdown_event = shutdown_event
+        # Set by /shutdown. The shutdown event is set only after the response is sent, so that the
+        # backend does not exit before the frontend gets its response.
+        self._shutdown_requested = Event()
         self._future_runner = AsyncFutureRunner()
         self._log_buffer = log_buffer
         # Held while a PUT request is handled, so that state changes such as /run and /cancel are
@@ -68,6 +66,8 @@ class BackgroundRequestHandler(RequestHandler):
     def do_PUT(self) -> None:
         with self.server._put_lock:  # type: ignore[attr-defined]
             super().do_PUT()
+            if self.server._shutdown_requested.is_set():  # type: ignore[attr-defined]
+                self.server._shutdown_event.set()  # type: ignore[attr-defined]
 
 
 class BackgroundResourceRequestHandler(ResourceRequestHandler):

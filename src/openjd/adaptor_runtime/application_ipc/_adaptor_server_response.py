@@ -26,6 +26,7 @@ class AdaptorServerResponseGenerator:
         server: AdaptorServer,
         response_fn: Callable,
         query_string_params: Dict[str, Any],
+        client_connected: Callable[[], bool] = lambda: True,
     ) -> None:
         """
         Response generator
@@ -34,10 +35,12 @@ class AdaptorServerResponseGenerator:
             server: The server used for communication.
             response_fn: The function used to return the result to the client.
             query_string_params: The request parameters sent by the client.
+            client_connected: Returns whether the client is still connected.
         """
         self.server = server
         self.response_method = response_fn
         self.query_string_params = query_string_params
+        self.client_connected = client_connected
 
     def generate_path_mapping_get_response(self) -> HTTPResponse:
         """
@@ -82,13 +85,20 @@ class AdaptorServerResponseGenerator:
         Returns:
             HTTPResponse: A body and response code to send to the DCC Client
         """
-        action = self._dequeue_action()
-
         # We are going to wait until we have an action in the queue. This
-        # could happen between tasks.
-        while action is None:
-            sleep(0.01)
+        # could happen between tasks. Stop waiting if no one will receive the action, so that
+        # it stays in the queue for the next client.
+        while True:
+            if self.server.closing.is_set():
+                return self.response_method(
+                    HTTPStatus.SERVICE_UNAVAILABLE, "The server is shutting down."
+                )
+            if not self.client_connected():
+                return self.response_method(HTTPStatus.SERVICE_UNAVAILABLE)
             action = self._dequeue_action()
+            if action is not None:
+                break
+            sleep(0.01)
 
         return self.response_method(HTTPStatus.OK, str(action))
 

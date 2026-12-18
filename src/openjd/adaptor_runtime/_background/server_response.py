@@ -171,7 +171,7 @@ class ServerResponseGenerator:
             HTTPResponse
         """
 
-        self.server._shutdown_event.set()
+        self.server._shutdown_requested.set()
         return self.response_method(HTTPStatus.OK)
 
     def generate_run_put_response(self) -> HTTPResponse:

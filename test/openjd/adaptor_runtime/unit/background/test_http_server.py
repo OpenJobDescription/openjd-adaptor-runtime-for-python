@@ -2,6 +2,8 @@
 
 import json
 import os
+import select
+import socket
 import socketserver
 import threading
 from http import HTTPStatus
@@ -33,7 +35,7 @@ from openjd.adaptor_runtime._background.server_response import (
 )
 from openjd.adaptor_runtime._background.log_buffers import InMemoryLogBuffer
 from openjd.adaptor_runtime._background.model import AdaptorState, BufferedOutput
-from openjd.adaptor_runtime_client.connection import http_connection
+from openjd.adaptor_runtime_client.connection import SERVER_ID_HEADER, http_connection
 
 
 @pytest.fixture
@@ -541,8 +543,9 @@ class TestShutdownHandler:
         # GIVEN
         mock_request_handler = MagicMock()
         mock_server = MagicMock(spec=BackgroundHTTPServer)
-        mock_shutdown_event = MagicMock(spec=Event)
-        mock_server._shutdown_event = mock_shutdown_event
+        mock_shutdown_requested = MagicMock(spec=Event)
+        mock_server._shutdown_requested = mock_shutdown_requested
+        mock_server._shutdown_event = MagicMock(spec=Event)
         mock_request_handler.server = mock_server
         mock_request_handler.headers = {"Content-Length": 0}
         mock_request_handler.path = ""
@@ -552,7 +555,8 @@ class TestShutdownHandler:
         response = handler.put()
 
         # THEN
-        mock_shutdown_event.set.assert_called_once()
+        mock_shutdown_requested.set.assert_called_once()
+        mock_server._shutdown_event.set.assert_not_called()
         assert response.status == HTTPStatus.OK
         assert response.body is None
 
@@ -858,27 +862,42 @@ class TestRequestOrdering:
         finally:
             server._put_lock.release()
 
-    def test_shutdown_waits_for_request_in_progress(self, server: BackgroundHTTPServer) -> None:
+    def test_shutdown_is_signaled_after_response_is_sent(self) -> None:
         # GIVEN
-        statuses: list[int] = []
-        server._put_lock.acquire()  # A PUT is in progress
-        try:
-            cancel = threading.Thread(
-                target=lambda: statuses.append(self._send(server, "PUT", "/cancel"))
-            )
-            cancel.start()
-            cancel.join(timeout=0.5)  # Let the request reach the server
-            shutdown = threading.Thread(target=server.shutdown)
-            shutdown.start()
+        adaptor_runner = MagicMock(spec=AdaptorRunner)
+        shutdown_event = MagicMock(spec=Event)
+        server = BackgroundHTTPServer(adaptor_runner, shutdown_event)
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        host, port = server.socket.getsockname()[:2]
+        sock = socket.create_connection((host, port), timeout=5)
+        received_before_signal: list[bytes] = []
 
+        signaled = threading.Event()
+
+        def record_received() -> None:
+            ready = select.select([sock], [], [], 0)[0]
+            received_before_signal.append(sock.recv(1024, socket.MSG_PEEK) if ready else b"")
+            signaled.set()
+
+        shutdown_event.set.side_effect = record_received
+        try:
             # WHEN
-            shutdown.join(timeout=0.5)
+            sock.sendall(
+                (
+                    f"PUT /shutdown HTTP/1.1\r\nHost: {host}:{port}\r\n"
+                    f"{SERVER_ID_HEADER}: {server.server_id}\r\nContent-Length: 0\r\n\r\n"
+                ).encode()
+            )
+            # Read the response only after the signal, so the two don't race to read the socket
+            assert signaled.wait(timeout=5)
+            status_line = sock.makefile("rb").readline()
 
             # THEN
-            assert shutdown.is_alive(), "shutdown() did not wait for the request in progress"
+            assert status_line.startswith(b"HTTP/1.0 200")
+            shutdown_event.set.assert_called_once()
+            assert received_before_signal[0].startswith(b"HTTP/1.0 200")
         finally:
-            server._put_lock.release()
-        shutdown.join(timeout=5)
-        cancel.join(timeout=5)
-        assert not shutdown.is_alive()
-        assert statuses == [HTTPStatus.OK]
+            sock.close()
+            server.shutdown()
+            thread.join()
