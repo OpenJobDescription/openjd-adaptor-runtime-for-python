@@ -362,6 +362,22 @@ class TestLoopbackHTTPServer:
         with pytest.raises(ConnectionRefusedError):
             socket.create_connection(address, timeout=5).close()
 
+    def test_queues_connections_while_not_accepting(self) -> None:
+        # GIVEN
+        server = LoopbackHTTPServer(_EchoRequestHandler)  # Not serving, so it accepts nothing
+        socks: list[socket.socket] = []
+        try:
+            # WHEN
+            for _ in range(50):
+                socks.append(socket.create_connection(_address(server), timeout=1))
+
+            # THEN
+            assert len(socks) == 50
+        finally:
+            for sock in socks:
+                sock.close()
+            server.server_close()
+
     def test_shutdown_signals_closing(self) -> None:
         # GIVEN
         server = LoopbackHTTPServer(_EchoRequestHandler)

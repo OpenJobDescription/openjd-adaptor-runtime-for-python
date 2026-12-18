@@ -29,6 +29,10 @@ class LoopbackHTTPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     # SO_REUSEADDR would also let another socket bind the same port.
     allow_reuse_address = False
 
+    # Queue as many connections as the OS allows while they wait to be accepted, so that a burst of
+    # connections doesn't make new ones, such as the frontend's, wait for the client to retry.
+    request_queue_size = socket.SOMAXCONN
+
     def __init__(self, handler_class: Any) -> None:
         super().__init__((LOOPBACK_HOST, 0), handler_class)
         self.server_id = uuid.uuid4().hex
