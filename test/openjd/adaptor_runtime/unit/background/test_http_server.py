@@ -852,6 +852,13 @@ class TestRequestOrdering:
         cancel.join(timeout=5)
         assert statuses == [HTTPStatus.OK]
 
+    def test_put_to_unknown_path_is_not_implemented(self, server: BackgroundHTTPServer) -> None:
+        # WHEN
+        status = self._send(server, "PUT", "/unknown")
+
+        # THEN
+        assert status == HTTPStatus.NOT_IMPLEMENTED
+
     def test_get_does_not_wait_for_put_in_progress(self, server: BackgroundHTTPServer) -> None:
         # GIVEN
         server._put_lock.acquire()  # A PUT is in progress
