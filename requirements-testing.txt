@@ -6,6 +6,6 @@ pytest-timeout == 2.4.*
 pytest-xdist == 3.8.*
 black == 26.*
 ruff == 0.17.*
-mypy == 2.4.*
+mypy == 2.5.*
 psutil == 7.2.*
 types-PyYAML ~= 6.0
