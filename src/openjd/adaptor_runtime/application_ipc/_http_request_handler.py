@@ -2,17 +2,13 @@
 
 from __future__ import annotations
 
-import sys
 from http import HTTPStatus
 from typing import TYPE_CHECKING
-from typing import Optional
 
 from ._adaptor_server_response import AdaptorServerResponseGenerator
 from .._http import HTTPResponse, RequestHandler, ResourceRequestHandler
 
 if TYPE_CHECKING:  # pragma: no cover because pytest will think we should test for this.
-    from openjd.adaptor_runtime_client import Action
-
     from ._adaptor_server import AdaptorServer
 
 
@@ -100,28 +96,3 @@ class ActionEndpoint(AdaptorResourceRequestHandler):
             HTTPResponse: A body and response code to send to the DCC Client
         """
         return self.server_response.generate_action_get_response()
-
-    def _dequeue_action(self) -> Optional[Action]:
-        """This function will dequeue the first action in the queue.
-
-        Returns:
-            Action: A tuple containing the next action structured:
-            ("action_name", { "args1": "val1", "args2": "val2" })
-
-            None: If the Actions Queue is empty.
-
-        Raises:
-            TypeError: If the server isn't an AdaptorServer.
-        """
-        # This condition shouldn't matter, because we have typehinted the server above.
-        # This is only here for type hinting (as is the return None below).
-        if hasattr(self, "server") and hasattr(self.server, "actions_queue"):
-            return self.server.actions_queue.dequeue_action()
-
-        print(
-            "ERROR: Could not retrieve the next action because the server or actions queue "
-            "wasn't set.",
-            file=sys.stderr,
-            flush=True,
-        )
-        return None

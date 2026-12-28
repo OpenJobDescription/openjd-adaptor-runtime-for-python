@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-import socketserver
 import urllib.parse as urllib_parse
 from threading import Event, Lock
 from .server_response import ServerResponseGenerator, AsyncFutureRunner
@@ -45,18 +44,13 @@ class BackgroundHTTPServer(LoopbackHTTPServer):
 class BackgroundRequestHandler(RequestHandler):
     """
     Class that handles HTTP requests to a BackgroundHTTPServer.
-
-    Note: The "server" argument passed to this class must be an instance of BackgroundHTTPServer.
     """
 
+    server: BackgroundHTTPServer  # This is here for type hinting.
+
     def __init__(
-        self, request: bytes, client_address: tuple[str, int], server: socketserver.BaseServer
+        self, request: bytes, client_address: tuple[str, int], server: BackgroundHTTPServer
     ) -> None:
-        if not isinstance(server, BackgroundHTTPServer):
-            raise TypeError(
-                "Received incompatible server class. "
-                f"Expected {BackgroundHTTPServer.__name__}, but got {type(server)}"
-            )
         super().__init__(
             request,
             client_address,
@@ -65,7 +59,7 @@ class BackgroundRequestHandler(RequestHandler):
         )
 
     def do_PUT(self) -> None:
-        server: BackgroundHTTPServer = self.server  # type: ignore[assignment]
+        server = self.server
         handler = self._handlers.get(urllib_parse.urlparse(self.path).path, self._DEFAULT_HANDLER)
 
         def put() -> HTTPResponse:
@@ -92,26 +86,7 @@ class BackgroundResourceRequestHandler(ResourceRequestHandler):
     This class only works with a BackgroundHTTPServer.
     """
 
-    @property
-    def server(self) -> BackgroundHTTPServer:
-        """
-        Property to "lazily type check" the HTTP server class this handler is used in.
-
-        This is required because the socketserver.BaseRequestHandler.__init__ method actually
-        handles the request. This means the self.handler.server variable is not set until that
-        init method is called, so we need to do this type check outside of the init chain.
-
-        Raises:
-            TypeError: Raised when the HTTP server class is not BackgroundHTTPServer.
-        """
-
-        if not isinstance(self.handler.server, BackgroundHTTPServer):
-            raise TypeError(
-                f"Incompatible HTTP server class. Expected {BackgroundHTTPServer.__name__}, got: "
-                + type(self.handler.server).__name__
-            )
-
-        return self.handler.server
+    server: BackgroundHTTPServer  # This is here for type hinting.
 
     @property
     def server_response(self):

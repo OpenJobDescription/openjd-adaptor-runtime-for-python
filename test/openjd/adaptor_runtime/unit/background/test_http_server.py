@@ -4,7 +4,6 @@ import json
 import os
 import select
 import socket
-import socketserver
 import struct
 import threading
 import time
@@ -22,7 +21,6 @@ from openjd.adaptor_runtime.adaptors._adaptor_runner import _OPENJD_FAIL_STDOUT_
 from openjd.adaptor_runtime._background.http_server import (
     BackgroundHTTPServer,
     BackgroundRequestHandler,
-    BackgroundResourceRequestHandler,
     CancelHandler,
     StopHandler,
     HeartbeatHandler,
@@ -38,15 +36,6 @@ from openjd.adaptor_runtime._background.server_response import (
 from openjd.adaptor_runtime._background.log_buffers import InMemoryLogBuffer
 from openjd.adaptor_runtime._background.model import AdaptorState, BufferedOutput
 from openjd.adaptor_runtime_client.connection import SERVER_ID_HEADER, http_connection
-
-
-@pytest.fixture
-def fake_server() -> socketserver.BaseServer:
-    class FakeServer(socketserver.BaseServer):
-        def __init__(self) -> None:
-            pass
-
-    return FakeServer()
 
 
 @pytest.fixture
@@ -157,51 +146,6 @@ class TestAsyncFutureRunner:
 
         # THEN
         mock_sleep.assert_called_once_with(AsyncFutureRunner._WAIT_FOR_START_INTERVAL)
-
-
-class TestBackgroundRequestHandler:
-    """
-    Tests for the BackgroundRequestHandler class
-    """
-
-    def test_init_raises_when_server_is_incompatible(self, fake_server: socketserver.BaseServer):
-        # WHEN
-        with pytest.raises(TypeError) as raised_err:
-            BackgroundRequestHandler("".encode("utf-8"), ("", 0), fake_server)
-
-        assert raised_err.match(
-            f"Received incompatible server class. Expected {BackgroundHTTPServer.__name__}, "
-            f"but got {type(fake_server)}"
-        )
-
-
-class TestBackgroundResourceRequestHandler:
-    """
-    Tests for the RequestHandler class
-    """
-
-    def test_server_property_raises(
-        self,
-        fake_server: socketserver.BaseServer,
-        fake_request_handler: BackgroundRequestHandler,
-    ):
-        # GIVEN
-        class FakeRequestHandler(BackgroundResourceRequestHandler):
-            def __init__(self, handler: BackgroundRequestHandler) -> None:
-                self.handler = handler
-
-        fake_request_handler.server = fake_server
-        handler = FakeRequestHandler(fake_request_handler)
-
-        # WHEN
-        with pytest.raises(TypeError) as raised_err:
-            handler.server
-
-        # THEN
-        assert raised_err.match(
-            f"Incompatible HTTP server class. Expected {BackgroundHTTPServer.__name__}, got: "
-            + type(fake_server).__name__
-        )
 
 
 class TestHeartbeatHandler:

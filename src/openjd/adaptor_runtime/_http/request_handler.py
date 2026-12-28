@@ -180,11 +180,7 @@ class ResourceRequestHandler(abc.ABC):
     @property
     def server(self) -> socketserver.BaseServer:
         """
-        Property to "lazily type check" the HTTP server class this handler is used in.
-
-        This is required because the socketserver.BaseRequestHandler.__init__ method actually
-        handles the request. This means the self.handler.server variable is not set until that
-        init method is called, so we need to do this type check outside of the init chain.
+        The server that received the request.
         """
         return self.handler.server
 

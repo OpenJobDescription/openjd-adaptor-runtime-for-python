@@ -3,15 +3,13 @@
 from __future__ import annotations
 
 import json
-import sys
 from http import HTTPStatus
 from time import sleep
-from typing import TYPE_CHECKING, Callable, Dict, Any, Optional
+from typing import TYPE_CHECKING, Callable, Dict, Any
 
 from .._http import HTTPResponse
 
 if TYPE_CHECKING:  # pragma: no cover because pytest will think we should test for this.
-    from openjd.adaptor_runtime_client import Action
     from ._adaptor_server import AdaptorServer
 
 
@@ -95,34 +93,9 @@ class AdaptorServerResponseGenerator:
                 )
             if not self.client_connected():
                 return self.response_method(HTTPStatus.SERVICE_UNAVAILABLE)
-            action = self._dequeue_action()
+            action = self.server.actions_queue.dequeue_action()
             if action is not None:
                 break
             sleep(0.01)
 
         return self.response_method(HTTPStatus.OK, str(action))
-
-    def _dequeue_action(self) -> Optional[Action]:
-        """This function will dequeue the first action in the queue.
-
-        Returns:
-            Action: A tuple containing the next action structured:
-            ("action_name", { "args1": "val1", "args2": "val2" })
-
-            None: If the Actions Queue is empty.
-
-        Raises:
-            TypeError: If the server isn't an AdaptorServer.
-        """
-        # This condition shouldn't matter, because we have typehinted the server above.
-        # This is only here for type hinting (as is the return None below).
-        if hasattr(self, "server") and hasattr(self.server, "actions_queue"):
-            return self.server.actions_queue.dequeue_action()
-
-        print(
-            "ERROR: Could not retrieve the next action because the server or actions queue "
-            "wasn't set.",
-            file=sys.stderr,
-            flush=True,
-        )
-        return None

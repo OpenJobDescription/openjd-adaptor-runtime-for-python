@@ -3,19 +3,15 @@
 import json
 import threading
 from http import HTTPStatus as _HTTPStatus
-from unittest.mock import MagicMock, Mock, PropertyMock, patch
+from unittest.mock import MagicMock, PropertyMock, patch
 from urllib.parse import urlencode
 
-from _pytest.capture import CaptureFixture as _CaptureFixture
 from openjd.adaptor_runtime_client import Action as _Action
 
 from openjd.adaptor_runtime.application_ipc import ActionsQueue as _ActionsQueue
 from openjd.adaptor_runtime.application_ipc import AdaptorServer as _AdaptorServer
 from openjd.adaptor_runtime.application_ipc._http_request_handler import (
     ActionEndpoint,
-)
-from openjd.adaptor_runtime.application_ipc._http_request_handler import (
-    AdaptorHTTPRequestHandler as _AdaptorHTTPRequestHandler,
 )
 from openjd.adaptor_runtime.application_ipc._http_request_handler import (
     PathMappingEndpoint,
@@ -151,71 +147,3 @@ class TestActionEndpoint:
 
         # THEN
         assert response == HTTPResponse(_HTTPStatus.OK, str(a1))
-
-    def test_dequeue_no_action(self) -> None:
-        # GIVEN
-        mock_request_handler = MagicMock()
-        mock_server = MagicMock(spec=_AdaptorServer)
-        mock_server.actions_queue = _ActionsQueue()
-        mock_request_handler.server = mock_server
-
-        handler = ActionEndpoint(mock_request_handler)
-
-        # WHEN
-        action = handler._dequeue_action()
-
-        # THEN
-        assert action is None
-
-    @patch.object(_AdaptorHTTPRequestHandler, "__init__", return_value=None)
-    def test_dequeue_action(self, mocked_init: Mock) -> None:
-        # GIVEN
-        mock_request_handler = MagicMock()
-        mock_server = MagicMock(spec=_AdaptorServer)
-        mock_server.actions_queue = _ActionsQueue()
-        mock_request_handler.server = mock_server
-
-        handler = ActionEndpoint(mock_request_handler)
-
-        a1 = _Action("a1", {"arg1": "val1"})
-        mock_server.actions_queue.enqueue_action(a1)
-
-        # WHEN
-        action = handler._dequeue_action()
-
-        # THEN
-        assert action == a1
-
-    def test_dequeue_action_no_server(self, capsys: _CaptureFixture) -> None:
-        # GIVEN
-        mock_request_handler = MagicMock()
-        mock_request_handler.server = None
-        handler = ActionEndpoint(mock_request_handler)
-
-        # WHEN
-        action = handler._dequeue_action()
-
-        # THEN
-        assert action is None
-        assert (
-            "Could not retrieve the next action because the server or actions queue"
-            " wasn't set." in capsys.readouterr().err
-        )
-
-    def test_dequeue_action_no_queue(self, capsys: _CaptureFixture) -> None:
-        # GIVEN
-        mock_request_handler = MagicMock()
-        mock_server = MagicMock(spec=_AdaptorServer)
-        mock_request_handler.server = mock_server
-
-        handler = ActionEndpoint(mock_request_handler)
-
-        # WHEN
-        action = handler._dequeue_action()
-
-        # THEN
-        assert action is None
-        assert (
-            "Could not retrieve the next action because the server or actions queue"
-            " wasn't set." in capsys.readouterr().err
-        )
