@@ -6,13 +6,13 @@ import abc
 import logging
 import select
 import socket
-import socketserver
 import urllib.parse as urllib_parse
 from dataclasses import dataclass
 from http import HTTPStatus, server
 from typing import Callable, Iterator, Type
 
 from ...adaptor_runtime_client.connection import SERVER_ID_HEADER
+from .server import LoopbackHTTPServer
 
 _logger = logging.getLogger(__name__)
 
@@ -33,6 +33,8 @@ class RequestHandler(server.BaseHTTPRequestHandler):
     # Seconds to wait on a connection that stops sending, so it can't hold up the server.
     timeout = 10
 
+    server: LoopbackHTTPServer  # This is here for type hinting.
+
     _DEFAULT_HANDLER: ResourceRequestHandler
     _HANDLER_TYPE: Type[ResourceRequestHandler]
 
@@ -40,9 +42,9 @@ class RequestHandler(server.BaseHTTPRequestHandler):
 
     def __init__(
         self,
-        request: bytes,
+        request: socket.socket,
         client_address: tuple[str, int],
-        server: socketserver.BaseServer,
+        server: LoopbackHTTPServer,
         handler_type: Type[ResourceRequestHandler],
     ) -> None:
         self._DEFAULT_HANDLER = _DefaultRequestHandler()
@@ -60,14 +62,14 @@ class RequestHandler(server.BaseHTTPRequestHandler):
             for sc in _subclasses(self._HANDLER_TYPE)
             if sc is not _DefaultRequestHandler
         }
-        super().__init__(request, client_address, server)  # type: ignore
+        super().__init__(request, client_address, server)
 
-    def do_GET(self) -> None:  # pragma: no cover
+    def do_GET(self) -> None:
         parsed_path = urllib_parse.urlparse(self.path)
         handler = self._handlers.get(parsed_path.path, self._DEFAULT_HANDLER)
         self._do_request(handler.get)
 
-    def do_PUT(self) -> None:  # pragma: no cover
+    def do_PUT(self) -> None:
         parsed_path = urllib_parse.urlparse(self.path)
         handler = self._handlers.get(parsed_path.path, self._DEFAULT_HANDLER)
         self._do_request(handler.put)
@@ -83,7 +85,7 @@ class RequestHandler(server.BaseHTTPRequestHandler):
             self._respond(HTTPResponse(HTTPStatus.FORBIDDEN))
             return
 
-        if self.headers.get(SERVER_ID_HEADER) != getattr(self.server, "server_id", None):
+        if self.headers.get(SERVER_ID_HEADER) != self.server.server_id:
             _logger.warning("Rejected request for another server")
             self._respond(
                 HTTPResponse(HTTPStatus.MISDIRECTED_REQUEST, "This request is for another server.")
@@ -165,20 +167,20 @@ class ResourceRequestHandler(abc.ABC):
     ) -> None:
         self.handler = handler
 
-    def get(self) -> HTTPResponse:  # pragma: no cover
+    def get(self) -> HTTPResponse:
         """
         Handles HTTP GET
         """
         return HTTPResponse(HTTPStatus.NOT_IMPLEMENTED, None)
 
-    def put(self) -> HTTPResponse:  # pragma: no cover
+    def put(self) -> HTTPResponse:
         """
         Handles HTTP PUT
         """
         return HTTPResponse(HTTPStatus.NOT_IMPLEMENTED, None)
 
     @property
-    def server(self) -> socketserver.BaseServer:
+    def server(self) -> LoopbackHTTPServer:
         """
         The server that received the request.
         """
@@ -207,7 +209,7 @@ class ResourceRequestHandler(abc.ABC):
         return self._body
 
 
-class _DefaultRequestHandler(ResourceRequestHandler):  # pragma: no cover
+class _DefaultRequestHandler(ResourceRequestHandler):
     """
     Request handler that always returns 501 Not Implemented (see base class implementation)
     """

@@ -6,7 +6,6 @@ import threading
 from http import HTTPStatus
 from unittest.mock import MagicMock
 
-from openjd.adaptor_runtime._http import HTTPResponse
 from openjd.adaptor_runtime.application_ipc import ActionsQueue, AdaptorServer
 from openjd.adaptor_runtime.application_ipc._adaptor_server_response import (
     AdaptorServerResponseGenerator,
@@ -21,9 +20,7 @@ class TestGenerateActionGetResponse:
         server = MagicMock(spec=AdaptorServer)
         server.actions_queue = actions
         server.closing = threading.Event()
-        return AdaptorServerResponseGenerator(
-            server, HTTPResponse, {}, client_connected=client_connected
-        )
+        return AdaptorServerResponseGenerator(server, {}, client_connected=client_connected)
 
     def test_responds_with_next_action(self) -> None:
         # GIVEN

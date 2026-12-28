@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import socket
 from http import HTTPStatus
 from typing import TYPE_CHECKING
 
@@ -21,7 +22,7 @@ class AdaptorHTTPRequestHandler(RequestHandler):
 
     def __init__(
         self,
-        request: bytes,
+        request: socket.socket,
         client_address: tuple[str, int],
         server: AdaptorServer,
     ) -> None:
@@ -40,15 +41,11 @@ class AdaptorResourceRequestHandler(ResourceRequestHandler):
     @property
     def server_response(self):
         """
-        This is required because the socketserver.BaseRequestHandler.__init__ method actually
-        handles the request. This means the and self.query_string_params variable
-        are not set until that init method is called, so we need to do this type check outside
-        the init chain.
+        The response generator for this request.
         """
         if not hasattr(self, "_server_response"):
             self._server_response = AdaptorServerResponseGenerator(
                 self.server,
-                HTTPResponse,
                 self.query_string_params,
                 client_connected=self.handler.client_connected,
             )

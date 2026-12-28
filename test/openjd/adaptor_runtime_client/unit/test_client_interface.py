@@ -424,7 +424,7 @@ class TestClientInterface:
         # WHEN
         with pytest.warns(DeprecationWarning):
             client = _ClientInterface.__new__(FakeClient)
-            _ClientInterface.__init__(client, None, socket_path="127.0.0.1:1234/id")  # type: ignore[arg-type]
+            _ClientInterface.__init__(client, socket_path="127.0.0.1:1234/id")
 
         # THEN
         assert client.server_path == "127.0.0.1:1234/id"
@@ -440,6 +440,11 @@ class TestClientInterface:
             _ClientInterface.__init__(
                 _ClientInterface.__new__(FakeClient), "127.0.0.1:1/id", socket_path="127.0.0.1:2/id"
             )
+
+    def test_requires_server_address(self) -> None:
+        # WHEN
+        with pytest.raises(TypeError, match="server_path"):
+            _ClientInterface.__init__(_ClientInterface.__new__(FakeClient))
 
 
 class TestPerformAction:

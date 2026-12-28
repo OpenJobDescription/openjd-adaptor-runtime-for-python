@@ -22,7 +22,6 @@ class AdaptorServerResponseGenerator:
     def __init__(
         self,
         server: AdaptorServer,
-        response_fn: Callable,
         query_string_params: Dict[str, Any],
         client_connected: Callable[[], bool] = lambda: True,
     ) -> None:
@@ -31,12 +30,10 @@ class AdaptorServerResponseGenerator:
 
         Args:
             server: The server used for communication.
-            response_fn: The function used to return the result to the client.
             query_string_params: The request parameters sent by the client.
             client_connected: Returns whether the client is still connected.
         """
         self.server = server
-        self.response_method = response_fn
         self.query_string_params = query_string_params
         self.client_connected = client_connected
 
@@ -49,14 +46,14 @@ class AdaptorServerResponseGenerator:
         """
 
         if "path" in self.query_string_params:
-            return self.response_method(
+            return HTTPResponse(
                 HTTPStatus.OK,
                 json.dumps(
                     {"path": self.server.adaptor.map_path(self.query_string_params["path"][0])}
                 ),
             )
         else:
-            return self.response_method(HTTPStatus.BAD_REQUEST, "Missing path in query string.")
+            return HTTPResponse(HTTPStatus.BAD_REQUEST, "Missing path in query string.")
 
     def generate_path_mapping_rules_get_response(self) -> HTTPResponse:
         """
@@ -65,7 +62,7 @@ class AdaptorServerResponseGenerator:
         Returns:
             HTTPResponse: A body and response code to send to the DCC Client
         """
-        return self.response_method(
+        return HTTPResponse(
             HTTPStatus.OK,
             json.dumps(
                 {
@@ -88,14 +85,12 @@ class AdaptorServerResponseGenerator:
         # it stays in the queue for the next client.
         while True:
             if self.server.closing.is_set():
-                return self.response_method(
-                    HTTPStatus.SERVICE_UNAVAILABLE, "The server is shutting down."
-                )
+                return HTTPResponse(HTTPStatus.SERVICE_UNAVAILABLE, "The server is shutting down.")
             if not self.client_connected():
-                return self.response_method(HTTPStatus.SERVICE_UNAVAILABLE)
+                return HTTPResponse(HTTPStatus.SERVICE_UNAVAILABLE)
             action = self.server.actions_queue.dequeue_action()
             if action is not None:
                 break
             sleep(0.01)
 
-        return self.response_method(HTTPStatus.OK, str(action))
+        return HTTPResponse(HTTPStatus.OK, str(action))

@@ -26,11 +26,10 @@ SOCKET_PATH_DEPRECATED_MESSAGE = (
 
 
 class HTTPClientInterface(BaseClientInterface):
-    def __init__(self, server_path: str, **kwargs) -> None:
-        """When the client is created, we need the port number to connect to the server.
-
+    def __init__(self, server_path: str | None = None, **kwargs) -> None:
+        """
         Args:
-            server_path (str): The "host:port" address of the adaptor server.
+            server_path (str): The "host:port/id" address of the adaptor server.
         """
 
         socket_path = kwargs.get("socket_path")
@@ -39,6 +38,8 @@ class HTTPClientInterface(BaseClientInterface):
             if server_path is not None:
                 raise ValueError("Cannot use both 'server_path' and 'socket_path'")
             server_path = socket_path
+        if server_path is None:
+            raise TypeError("Missing the server address: 'server_path'")
 
         super().__init__(server_path)
 

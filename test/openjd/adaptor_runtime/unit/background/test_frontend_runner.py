@@ -403,7 +403,7 @@ class TestFrontendRunner:
 
             # THEN
             assert response is mock_dataclass_mapper_map.return_value
-            mock_json_load.assert_called_once_with(mock_response.fp)
+            mock_json_load.assert_called_once_with(mock_response)
             mock_dataclass_mapper_map.assert_called_once_with(mock_json_load.return_value)
             mock_send_request.assert_called_once_with("GET", "/heartbeat", params=None)
 
@@ -423,7 +423,7 @@ class TestFrontendRunner:
 
             # THEN
             assert response is mock_dataclass_mapper_map.return_value
-            mock_json_load.assert_called_once_with(mock_response.fp)
+            mock_json_load.assert_called_once_with(mock_response)
             mock_dataclass_mapper_map.assert_called_once_with(mock_json_load.return_value)
             mock_send_request.assert_called_once_with(
                 "GET", "/heartbeat", params={"ack_id": ack_id}

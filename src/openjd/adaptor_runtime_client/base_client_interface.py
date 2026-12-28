@@ -54,7 +54,7 @@ class BaseClientInterface(_ABC):
         When the client is created, we need the server address to connect to the server.
 
         Args:
-            server_path(str): The "host:port" address of the adaptor server.
+            server_path(str): The "host:port/id" address of the adaptor server.
         """
         self.server_path = server_path
         self.actions = {

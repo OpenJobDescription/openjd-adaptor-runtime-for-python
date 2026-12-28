@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import socket
 import urllib.parse as urllib_parse
 from threading import Event, Lock
 from .server_response import ServerResponseGenerator, AsyncFutureRunner
@@ -49,7 +50,7 @@ class BackgroundRequestHandler(RequestHandler):
     server: BackgroundHTTPServer  # This is here for type hinting.
 
     def __init__(
-        self, request: bytes, client_address: tuple[str, int], server: BackgroundHTTPServer
+        self, request: socket.socket, client_address: tuple[str, int], server: BackgroundHTTPServer
     ) -> None:
         super().__init__(
             request,
@@ -91,13 +92,12 @@ class BackgroundResourceRequestHandler(ResourceRequestHandler):
     @property
     def server_response(self):
         """
-        This property is similar to the server property. self.body variable is not set until the
-        init method is called.
+        The response generator for this request.
         """
         if not hasattr(self, "_server_response"):
             body = json.loads(self.body.decode(encoding="utf-8")) if self.body else {}
             self._server_response = ServerResponseGenerator(
-                self.server, HTTPResponse, body, self.query_string_params
+                self.server, body, self.query_string_params
             )
         return self._server_response
 

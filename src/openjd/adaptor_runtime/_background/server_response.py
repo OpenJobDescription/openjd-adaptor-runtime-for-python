@@ -76,7 +76,6 @@ class ServerResponseGenerator:
     def __init__(
         self,
         server: BackgroundHTTPServer,
-        response_fn: Callable,
         body: Dict | None = None,
         query_string_params: Dict[str, Any] | None = None,
     ):
@@ -85,12 +84,10 @@ class ServerResponseGenerator:
 
         Args:
             server: The server used for communication.
-            response_fn: The function used to return the result to the client.
             body: The request body sent by the client.
             query_string_params: The request parameters sent by the client.
         """
         self.server = server
-        self.response_method = response_fn
         self.body = body
         self.query_string_params = query_string_params
 
@@ -105,7 +102,7 @@ class ServerResponseGenerator:
             self.server._future_runner.is_running
             and self.server._adaptor_runner.state in [AdaptorState.START, AdaptorState.RUN]
         ):
-            return self.response_method(HTTPStatus.OK, body="No action required")
+            return HTTPResponse(HTTPStatus.OK, body="No action required")
 
         return self.submit(
             self.server._adaptor_runner._cancel,
@@ -161,7 +158,7 @@ class ServerResponseGenerator:
         heartbeat = HeartbeatResponse(
             state=self.server._adaptor_runner.state, status=status, output=output, failed=failed
         )
-        return self.response_method(HTTPStatus.OK, json.dumps(heartbeat, cls=DataclassJSONEncoder))
+        return HTTPResponse(HTTPStatus.OK, json.dumps(heartbeat, cls=DataclassJSONEncoder))
 
     def generate_shutdown_put_response(self) -> HTTPResponse:
         """
@@ -172,7 +169,7 @@ class ServerResponseGenerator:
         """
 
         self.server._shutdown_requested.set()
-        return self.response_method(HTTPStatus.OK)
+        return HTTPResponse(HTTPStatus.OK)
 
     def generate_run_put_response(self) -> HTTPResponse:
         """
@@ -182,7 +179,7 @@ class ServerResponseGenerator:
             HTTPResponse
         """
         if self.server._future_runner.is_running:
-            return self.response_method(HTTPStatus.BAD_REQUEST)
+            return HTTPResponse(HTTPStatus.BAD_REQUEST)
 
         return self.submit(
             self.server._adaptor_runner._run,
@@ -197,7 +194,7 @@ class ServerResponseGenerator:
             HTTPResponse
         """
         if self.server._future_runner.is_running:
-            return self.response_method(HTTPStatus.BAD_REQUEST)
+            return HTTPResponse(HTTPStatus.BAD_REQUEST)
 
         return self.submit(self.server._adaptor_runner._start)
 
@@ -210,7 +207,7 @@ class ServerResponseGenerator:
         """
 
         if self.server._future_runner.is_running:
-            return self.response_method(HTTPStatus.BAD_REQUEST)
+            return HTTPResponse(HTTPStatus.BAD_REQUEST)
 
         return self.submit(self._stop_adaptor)
 
@@ -263,6 +260,6 @@ class ServerResponseGenerator:
                 self.server, fn, *args, force_immediate=force_immediate, **kwargs
             )
         except Exception as e:
-            return self.response_method(HTTPStatus.INTERNAL_SERVER_ERROR, body=str(e))
+            return HTTPResponse(HTTPStatus.INTERNAL_SERVER_ERROR, body=str(e))
 
-        return self.response_method(HTTPStatus.OK)
+        return HTTPResponse(HTTPStatus.OK)
