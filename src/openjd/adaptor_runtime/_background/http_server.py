@@ -65,9 +65,8 @@ class BackgroundRequestHandler(RequestHandler):
 
         def put() -> HTTPResponse:
             # Read the body first, so that a client that is slow to send it doesn't hold up
-            # other requests. The handler for unknown paths doesn't read requests.
-            if handler is not self._DEFAULT_HANDLER:
-                handler.body
+            # other requests.
+            handler.body
             with server._put_lock:
                 return handler.put()
 

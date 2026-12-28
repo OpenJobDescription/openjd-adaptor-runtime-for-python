@@ -47,7 +47,7 @@ class RequestHandler(server.BaseHTTPRequestHandler):
         server: LoopbackHTTPServer,
         handler_type: Type[ResourceRequestHandler],
     ) -> None:
-        self._DEFAULT_HANDLER = _DefaultRequestHandler()
+        self._DEFAULT_HANDLER = _DefaultRequestHandler(self)
         self._HANDLER_TYPE = handler_type
 
         def _subclasses(
@@ -213,6 +213,3 @@ class _DefaultRequestHandler(ResourceRequestHandler):
     """
     Request handler that always returns 501 Not Implemented (see base class implementation)
     """
-
-    def __init__(self) -> None:
-        pass
