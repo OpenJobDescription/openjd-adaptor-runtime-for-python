@@ -1,20 +1,15 @@
 ## 0.10.0 (2026-12-29)
 
 
-### Features
-* communicate over loopback HTTP and drop pywin32 (#291) ([`da424da`](https://github.com/OpenJobDescription/openjd-adaptor-runtime-for-python/commit/da424da9274a6ec6e4af853f45a0b927fb62eab5))
-* communicate over loopback HTTP and drop pywin32 ([`da424da`](https://github.com/OpenJobDescription/openjd-adaptor-runtime-for-python/commit/da424da9274a6ec6e4af853f45a0b927fb62eab5))
+### BREAKING CHANGES
+* use HTTP for interprocess communication and drop pywin32 (#291) ([`da424da`](https://github.com/OpenJobDescription/openjd-adaptor-runtime-for-python/commit/da424da9274a6ec6e4af853f45a0b927fb62eab5))
+    * Adaptor processes now communicate over HTTP on `127.0.0.1` on every OS, instead of Unix domain sockets on Linux and macOS and named pipes on Windows. Any local user on the host can connect to these ports.
+    * `server_path` is now a `127.0.0.1:<port>/<id>` address, not a file path or pipe name.
+    * Removed `openjd.adaptor_runtime_client.named_pipe`, `openjd.adaptor_runtime_client.win_client_interface`, `openjd.adaptor_runtime_client.posix_client_interface`, and `openjd.adaptor_runtime._utils.secure_open`. Import `ClientInterface` from `openjd.adaptor_runtime_client` instead of from the platform-specific modules.
+* drop support for Python 3.9 (#288) ([`ca78953`](https://github.com/OpenJobDescription/openjd-adaptor-runtime-for-python/commit/ca78953c039304512d2671e8c96937ec79a847a0))
 
 ### Bug Fixes
-* handle loopback requests concurrently and keep error bodies ([`da424da`](https://github.com/OpenJobDescription/openjd-adaptor-runtime-for-python/commit/da424da9274a6ec6e4af853f45a0b927fb62eab5))
-* reject stale addresses, order state changes, log access at debug ([`da424da`](https://github.com/OpenJobDescription/openjd-adaptor-runtime-for-python/commit/da424da9274a6ec6e4af853f45a0b927fb62eab5))
-* answer /shutdown before exiting and stop polling when rejected ([`da424da`](https://github.com/OpenJobDescription/openjd-adaptor-runtime-for-python/commit/da424da9274a6ec6e4af853f45a0b927fb62eab5))
-* shut down when the /shutdown response fails, and read PUT bodies first ([`da424da`](https://github.com/OpenJobDescription/openjd-adaptor-runtime-for-python/commit/da424da9274a6ec6e4af853f45a0b927fb62eab5))
-* queue as many pending connections as the OS allows ([`da424da`](https://github.com/OpenJobDescription/openjd-adaptor-runtime-for-python/commit/da424da9274a6ec6e4af853f45a0b927fb62eab5))
-* respond 501 to PUT requests for unknown paths ([`da424da`](https://github.com/OpenJobDescription/openjd-adaptor-runtime-for-python/commit/da424da9274a6ec6e4af853f45a0b927fb62eab5))
-* take the named pipe user SID from the process token (#286) ([`b45bb2d`](https://github.com/OpenJobDescription/openjd-adaptor-runtime-for-python/commit/b45bb2d582739b5307cea81d9536c9a59bb44aa2))
-* take the named pipe user SID from the process token ([`b45bb2d`](https://github.com/OpenJobDescription/openjd-adaptor-runtime-for-python/commit/b45bb2d582739b5307cea81d9536c9a59bb44aa2))
-* log named pipe disconnects and timeouts in FrontendRunner requests (#285) ([`9c8d54e`](https://github.com/OpenJobDescription/openjd-adaptor-runtime-for-python/commit/9c8d54eb1f19c3de5772ee63d4ed0212237bfc71))
+* adaptors no longer fail to start on Windows with `ERROR_NONE_MAPPED` when the user name can't be looked up (#286, #291) ([`b45bb2d`](https://github.com/OpenJobDescription/openjd-adaptor-runtime-for-python/commit/b45bb2d582739b5307cea81d9536c9a59bb44aa2), [`da424da`](https://github.com/OpenJobDescription/openjd-adaptor-runtime-for-python/commit/da424da9274a6ec6e4af853f45a0b927fb62eab5))
 
 
 ## 0.9.6 (2026-07-21)
