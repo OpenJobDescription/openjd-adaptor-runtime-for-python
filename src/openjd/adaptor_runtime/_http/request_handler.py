@@ -195,7 +195,9 @@ class ResourceRequestHandler(abc.ABC):
         """
         if not hasattr(self, "_query_string_params"):
             parsed_path = urllib_parse.urlparse(self.handler.path)
-            self._query_string_params = urllib_parse.parse_qs(parsed_path.query)
+            self._query_string_params = urllib_parse.parse_qs(
+                parsed_path.query, keep_blank_values=True
+            )
         return self._query_string_params
 
     @property

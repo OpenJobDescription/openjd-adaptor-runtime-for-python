@@ -249,6 +249,16 @@ class TestAdaptorIPC:
         assert response.status == 400
         assert body == b"Missing path in query string."
 
+    def test_map_path_with_empty_path(self, running_server: _AdaptorServer):
+        # GIVEN
+        client = _FakeAppClient(running_server.server_path)
+
+        # WHEN
+        mapped = client.map_path("")
+
+        # THEN
+        assert mapped == ""
+
     def test_map_path_while_waiting_for_action(self, running_server: _AdaptorServer):
         # GIVEN
         client = _FakeAppClient(running_server.server_path)
