@@ -31,7 +31,6 @@ classifiers = [
 dependencies = [
   "pyyaml ~= 6.0",
   "jsonschema >= 4.17.0, == 4.*",
-  "pywin32 >= 307; platform_system == 'Windows'",
 ]
 
 [project.urls]
@@ -157,26 +156,6 @@ source = [
 "True" = [
     "src/openjd/adaptor_runtime_client/_version.py",
     "src/openjd/adaptor_runtime/_version.py"
-]
-
-# Source files to exclude from coverage on Posix
-"sys_platform != 'win32'" = [
-  "src/openjd/adaptor_runtime/_background/backend_named_pipe_server.py",
-  "src/openjd/adaptor_runtime/_background/background_named_pipe_request_handler.py",
-  "src/openjd/adaptor_runtime/_named_pipe/*.py",
-  "src/openjd/adaptor_runtime/application_ipc/_win_adaptor_server.py",
-  "src/openjd/adaptor_runtime/application_ipc/_named_pipe_request_handler.py",
-  "src/openjd/adaptor_runtime_client/win_client_interface.py",
-  "src/openjd/adaptor_runtime_client/named_pipe/*.py"
-]
-# Source files to exclude from coverage on Windows
-"sys_platform == 'win32'" = [
-  "src/openjd/adaptor_runtime/_background/http_server.py",
-  "src/openjd/adaptor_runtime/application_ipc/_adaptor_server.py",
-  "src/openjd/adaptor_runtime/application_ipc/_http_request_handler.py",
-  "src/openjd/adaptor_runtime_client/connection.py",
-  "src/openjd/adaptor_runtime_client/posix_client_interface.py",
-  "src/openjd/adaptor_runtime/_http/*.py"
 ]
 
 [tool.coverage.coverage_conditional_plugin.rules]

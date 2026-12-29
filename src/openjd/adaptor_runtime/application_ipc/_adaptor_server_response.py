@@ -3,17 +3,14 @@
 from __future__ import annotations
 
 import json
-import sys
 from http import HTTPStatus
 from time import sleep
-from typing import TYPE_CHECKING, Callable, Dict, Any, Optional, Union
+from typing import TYPE_CHECKING, Callable
 
 from .._http import HTTPResponse
 
 if TYPE_CHECKING:  # pragma: no cover because pytest will think we should test for this.
-    from openjd.adaptor_runtime_client import Action
     from ._adaptor_server import AdaptorServer
-    from ._win_adaptor_server import WinAdaptorServer
 
 
 class AdaptorServerResponseGenerator:
@@ -24,42 +21,40 @@ class AdaptorServerResponseGenerator:
 
     def __init__(
         self,
-        server: Union[AdaptorServer, WinAdaptorServer],
-        response_fn: Callable,
-        query_string_params: Dict[str, Any],
+        server: AdaptorServer,
+        client_connected: Callable[[], bool] = lambda: True,
     ) -> None:
         """
         Response generator
 
         Args:
-            server: The server used for communication. For Linux, this will
-                be a AdaptorServer instance.
-            response_fn: The function used to return the result to the client.
-                For Linux, this will be an HTTPResponse instance.
-            query_string_params: The request parameters sent by the client.
-                For Linux, these will be extracted from the URL.
+            server: The server used for communication.
+            client_connected: Returns whether the client is still connected.
         """
         self.server = server
-        self.response_method = response_fn
-        self.query_string_params = query_string_params
+        self.client_connected = client_connected
 
-    def generate_path_mapping_get_response(self) -> HTTPResponse:
+    def generate_path_mapping_post_response(self, body: bytes | None) -> HTTPResponse:
         """
-        Handle GET request to /path_mapping path.
+        Handle POST request to /path_mapping path.
+
+        Args:
+            body: A JSON object with the "path" to map. Other keys are ignored.
 
         Returns:
             HTTPResponse: A body and response code to send to the DCC Client
         """
 
-        if "path" in self.query_string_params:
-            return self.response_method(
-                HTTPStatus.OK,
-                json.dumps(
-                    {"path": self.server.adaptor.map_path(self.query_string_params["path"][0])}
-                ),
-            )
-        else:
-            return self.response_method(HTTPStatus.BAD_REQUEST, "Missing path in query string.")
+        try:
+            request = json.loads(body or b"")
+        except ValueError:
+            return HTTPResponse(HTTPStatus.BAD_REQUEST, "The request body is not valid JSON.")
+
+        path = request.get("path") if isinstance(request, dict) else None
+        if not isinstance(path, str):
+            return HTTPResponse(HTTPStatus.BAD_REQUEST, "Missing path in request body.")
+
+        return HTTPResponse(HTTPStatus.OK, json.dumps({"path": self.server.adaptor.map_path(path)}))
 
     def generate_path_mapping_rules_get_response(self) -> HTTPResponse:
         """
@@ -68,7 +63,7 @@ class AdaptorServerResponseGenerator:
         Returns:
             HTTPResponse: A body and response code to send to the DCC Client
         """
-        return self.response_method(
+        return HTTPResponse(
             HTTPStatus.OK,
             json.dumps(
                 {
@@ -86,37 +81,17 @@ class AdaptorServerResponseGenerator:
         Returns:
             HTTPResponse: A body and response code to send to the DCC Client
         """
-        action = self._dequeue_action()
-
         # We are going to wait until we have an action in the queue. This
-        # could happen between tasks.
-        while action is None:
+        # could happen between tasks. Stop waiting if no one will receive the action, so that
+        # it stays in the queue for the next client.
+        while True:
+            if self.server.closing.is_set():
+                return HTTPResponse(HTTPStatus.SERVICE_UNAVAILABLE, "The server is shutting down.")
+            if not self.client_connected():
+                return HTTPResponse(HTTPStatus.SERVICE_UNAVAILABLE)
+            action = self.server.actions_queue.dequeue_action()
+            if action is not None:
+                break
             sleep(0.01)
-            action = self._dequeue_action()
 
-        return self.response_method(HTTPStatus.OK, str(action))
-
-    def _dequeue_action(self) -> Optional[Action]:
-        """This function will dequeue the first action in the queue.
-
-        Returns:
-            Action: A tuple containing the next action structured:
-            ("action_name", { "args1": "val1", "args2": "val2" })
-
-            None: If the Actions Queue is empty.
-
-        Raises:
-            TypeError: If the server isn't an AdaptorServer.
-        """
-        # This condition shouldn't matter, because we have typehinted the server above.
-        # This is only here for type hinting (as is the return None below).
-        if hasattr(self, "server") and hasattr(self.server, "actions_queue"):
-            return self.server.actions_queue.dequeue_action()
-
-        print(
-            "ERROR: Could not retrieve the next action because the server or actions queue "
-            "wasn't set.",
-            file=sys.stderr,
-            flush=True,
-        )
-        return None
+        return HTTPResponse(HTTPStatus.OK, str(action))

@@ -45,6 +45,18 @@ class Response:
     length: int
 
 
+def _print_path_message(message: str) -> None:
+    """
+    Prints a message that has a path in it, escaping the path if stdout can't encode it. A file name
+    on Linux doesn't have to be valid Unicode, and stdout on Windows may use a legacy code page.
+    """
+    try:
+        print(message, flush=True)
+    except UnicodeError:
+        # The application may have replaced stdout, so its encoding attribute can't be relied on.
+        print(message.encode("ascii", errors="backslashreplace").decode("ascii"), flush=True)
+
+
 class BaseClientInterface(_ABC):
     actions: _Dict[str, _Callable[..., None]]
     server_path: str
@@ -54,9 +66,7 @@ class BaseClientInterface(_ABC):
         When the client is created, we need the server address to connect to the server.
 
         Args:
-            server_path(str): Server address used for connection.
-                In linux, this will be used for socket path.
-                In Windows, this will be used for pipe name.
+            server_path(str): The "host:port/id" address of the adaptor server.
         """
         self.server_path = server_path
         self.actions = {
@@ -65,7 +75,7 @@ class BaseClientInterface(_ABC):
 
     @_abstractmethod
     def _send_request(
-        self, method: str, request_path: str, *, query_string_params: _Dict | None = None
+        self, method: str, request_path: str, *, json_body: _Dict | None = None
     ) -> Response:
         """
         Send a request to the server and return the response.
@@ -76,8 +86,8 @@ class BaseClientInterface(_ABC):
         Args:
             method (str): The HTTP method, e.g. 'GET', 'POST'.
             request_path (str): The path for the request.
-            query_string_params (_Dict | None, optional): Query string parameters to include
-                in the request. Defaults to None.
+            json_body (_Dict | None, optional): Object to send as the JSON body of the request.
+                Defaults to None.
 
         Returns:
             Response: The response from the server.
@@ -117,14 +127,14 @@ class BaseClientInterface(_ABC):
         response = self._send_request("GET", "/action")
 
         action = None
-        if response.length:
+        if response.status == _HTTPStatus.OK and response.length:
             response_body = _json.loads(response.body)
             action = _Action(response_body["name"], response_body["args"])
         return response.status, response.reason, action
 
     @_lru_cache(maxsize=100000)
     def map_path(self, path: str) -> str:
-        """Sending a get request to the server on the /path_mapping endpoint.
+        """Sending a post request to the server on the /path_mapping endpoint.
         This will be used to get the Adaptor to map a given path.
 
         Returns:
@@ -133,15 +143,15 @@ class BaseClientInterface(_ABC):
         Raises:
             RuntimeError: When the client fails to get a mapped path from the server.
         """
-        print(f"Requesting Path Mapping for path '{path}'.", flush=True)
+        _print_path_message(f"Requesting Path Mapping for path '{path}'.")
 
-        response = self._send_request("GET", "/path_mapping", query_string_params={"path": path})
+        response = self._send_request("POST", "/path_mapping", json_body={"path": path})
 
         if response.status == _HTTPStatus.OK and response.length:
             response_dict = _json.loads(response.body)
             mapped_path = response_dict.get("path")
             if mapped_path is not None:  # pragma: no branch # HTTP 200 guarantees a mapped path
-                print(f"Mapped path '{path}' to '{mapped_path}'.", flush=True)
+                _print_path_message(f"Mapped path '{path}' to '{mapped_path}'.")
                 return mapped_path
         reason = response.body if response.length else ""
         raise RuntimeError(
@@ -211,6 +221,12 @@ class BaseClientInterface(_ABC):
                     )
                     self._perform_action(action)
                     run = action.name != "close"
+            elif status in (_HTTPStatus.FORBIDDEN, _HTTPStatus.MISDIRECTED_REQUEST):
+                # The server will never accept requests from this client, so retrying would spin.
+                raise RuntimeError(
+                    f"ERROR: The server rejected the request for the next action: {status} "
+                    f"{reason}"
+                )
             else:  # Any other status or reason
                 print(
                     f"ERROR: An error was raised when trying to connect to the server: {status} "

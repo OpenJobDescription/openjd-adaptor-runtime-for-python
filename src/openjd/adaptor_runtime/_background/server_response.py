@@ -10,10 +10,9 @@ import time
 from concurrent.futures import Future
 from concurrent.futures import ThreadPoolExecutor
 from http import HTTPStatus
-from typing import Callable, Dict, TYPE_CHECKING, Any, Union, Optional
+from typing import Callable, Dict, TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from .backend_named_pipe_server import WinBackgroundNamedPipeServer
     from .http_server import BackgroundHTTPServer
 
 
@@ -76,8 +75,7 @@ class ServerResponseGenerator:
 
     def __init__(
         self,
-        server: Union[BackgroundHTTPServer, WinBackgroundNamedPipeServer],
-        response_fn: Callable,
+        server: BackgroundHTTPServer,
         body: Dict | None = None,
         query_string_params: Dict[str, Any] | None = None,
     ):
@@ -85,32 +83,26 @@ class ServerResponseGenerator:
         Response generator
 
         Args:
-            server: The server used for communication. For Linux, this will
-                be a BackgroundHTTPServer instance.
-            response_fn: The function used to return the result to the client.
-                For Linux, this will be an HTTPResponse instance.
+            server: The server used for communication.
             body: The request body sent by the client.
             query_string_params: The request parameters sent by the client.
-                For Linux, these will be extracted from the URL.
         """
         self.server = server
-        self.response_method = response_fn
         self.body = body
         self.query_string_params = query_string_params
 
-    def generate_cancel_put_response(self) -> Optional[HTTPResponse]:
+    def generate_cancel_put_response(self) -> HTTPResponse:
         """
         Handle PUT request to /cancel path.
 
         Returns:
-            Linux: return HTTPResponse.
-            Windows: return None. Response will be sent in self.response_method immediately.
+            HTTPResponse
         """
         if not (
             self.server._future_runner.is_running
             and self.server._adaptor_runner.state in [AdaptorState.START, AdaptorState.RUN]
         ):
-            return self.response_method(HTTPStatus.OK, body="No action required")
+            return HTTPResponse(HTTPStatus.OK, body="No action required")
 
         return self.submit(
             self.server._adaptor_runner._cancel,
@@ -131,13 +123,12 @@ class ServerResponseGenerator:
 
         return None
 
-    def generate_heartbeat_get_response(self) -> Optional[HTTPResponse]:
+    def generate_heartbeat_get_response(self) -> HTTPResponse:
         """
         Handle Get request to /heartbeat path.
 
         Returns:
-            Linux: return HTTPResponse.
-            Windows: return None. Response will be sent in self.response_method immediately.
+            HTTPResponse
         """
 
         # Failure messages are in the form: "<log-level>: openjd_fail: <message>"
@@ -167,60 +158,56 @@ class ServerResponseGenerator:
         heartbeat = HeartbeatResponse(
             state=self.server._adaptor_runner.state, status=status, output=output, failed=failed
         )
-        return self.response_method(HTTPStatus.OK, json.dumps(heartbeat, cls=DataclassJSONEncoder))
+        return HTTPResponse(HTTPStatus.OK, json.dumps(heartbeat, cls=DataclassJSONEncoder))
 
     def generate_shutdown_put_response(self) -> HTTPResponse:
         """
         Handle Put request to /shutdown path.
 
         Returns:
-            Linux: return HTTPResponse.
-            Windows: return None. Response will be sent in self.response_method immediately.
+            HTTPResponse
         """
 
-        self.server._shutdown_event.set()
-        return self.response_method(HTTPStatus.OK)
+        self.server._shutdown_requested.set()
+        return HTTPResponse(HTTPStatus.OK)
 
-    def generate_run_put_response(self) -> Optional[HTTPResponse]:
+    def generate_run_put_response(self) -> HTTPResponse:
         """
         Handle Put request to /run path.
 
         Returns:
-            Linux: return HTTPResponse.
-            Windows: return None. Response will be sent in self.response_method immediately.
+            HTTPResponse
         """
         if self.server._future_runner.is_running:
-            return self.response_method(HTTPStatus.BAD_REQUEST)
+            return HTTPResponse(HTTPStatus.BAD_REQUEST)
 
         return self.submit(
             self.server._adaptor_runner._run,
             self.body if self.body else {},
         )
 
-    def generate_start_put_response(self) -> Optional[HTTPResponse]:
+    def generate_start_put_response(self) -> HTTPResponse:
         """
         Handle Put request to /start path.
 
         Returns:
-            Linux: return HTTPResponse.
-            Windows: return None. Response will be sent in self.response_method immediately.
+            HTTPResponse
         """
         if self.server._future_runner.is_running:
-            return self.response_method(HTTPStatus.BAD_REQUEST)
+            return HTTPResponse(HTTPStatus.BAD_REQUEST)
 
         return self.submit(self.server._adaptor_runner._start)
 
-    def generate_stop_put_response(self) -> Optional[HTTPResponse]:
+    def generate_stop_put_response(self) -> HTTPResponse:
         """
         Handle Put request to /stop path.
 
         Returns:
-            Linux: return HTTPResponse.
-            Windows: return None. Response will be sent in self.response_method immediately.
+            HTTPResponse
         """
 
         if self.server._future_runner.is_running:
-            return self.response_method(HTTPStatus.BAD_REQUEST)
+            return HTTPResponse(HTTPStatus.BAD_REQUEST)
 
         return self.submit(self._stop_adaptor)
 
@@ -236,7 +223,7 @@ class ServerResponseGenerator:
 
     @staticmethod
     def submit_task(
-        server: Union[BackgroundHTTPServer, WinBackgroundNamedPipeServer],
+        server: BackgroundHTTPServer,
         fn: Callable,
         *args,
         force_immediate=False,
@@ -257,9 +244,7 @@ class ServerResponseGenerator:
             raise e
         future_runner.wait_for_start()
 
-    def submit(
-        self, fn: Callable, *args, force_immediate=False, **kwargs
-    ) -> Optional[HTTPResponse]:
+    def submit(self, fn: Callable, *args, force_immediate=False, **kwargs) -> HTTPResponse:
         """
         Submits work to the server and generate a response for the client.
 
@@ -268,14 +253,13 @@ class ServerResponseGenerator:
             be performed concurrently with any ongoing work.
 
         Returns:
-            Linux: return HTTPResponse.
-            Windows: return None. Response will be sent in self.response_method immediately.
+            HTTPResponse
         """
         try:
             ServerResponseGenerator.submit_task(
                 self.server, fn, *args, force_immediate=force_immediate, **kwargs
             )
         except Exception as e:
-            return self.response_method(HTTPStatus.INTERNAL_SERVER_ERROR, body=str(e))
+            return HTTPResponse(HTTPStatus.INTERNAL_SERVER_ERROR, body=str(e))
 
-        return self.response_method(HTTPStatus.OK)
+        return HTTPResponse(HTTPStatus.OK)

@@ -8,4 +8,5 @@ black == 26.*
 ruff == 0.17.*
 mypy == 2.4.*
 psutil == 7.2.*
+hypothesis == 6.*
 types-PyYAML ~= 6.0

@@ -4,64 +4,79 @@ from __future__ import annotations
 
 import json
 import logging
-import socketserver
-from threading import Event
+import socket
+import urllib.parse as urllib_parse
+from threading import Event, Lock
 from .server_response import ServerResponseGenerator, AsyncFutureRunner
 from ..adaptors import AdaptorRunner
-from .._http import HTTPResponse, RequestHandler, ResourceRequestHandler
+from .._http import HTTPResponse, LoopbackHTTPServer, RequestHandler, ResourceRequestHandler
 from .log_buffers import LogBuffer
-
-
-from socketserver import UnixStreamServer  # type: ignore[attr-defined]
 
 _logger = logging.getLogger(__name__)
 
 
-class BackgroundHTTPServer(UnixStreamServer):
+class BackgroundHTTPServer(LoopbackHTTPServer):
     """
-    HTTP server for the background mode of the adaptor runtime communicating via Unix socket.
+    HTTP server for the background mode of the adaptor runtime.
 
-    This UnixStreamServer subclass stores the stateful information of the adaptor backend.
+    This server stores the stateful information of the adaptor backend.
     """
 
     def __init__(
         self,
-        socket_path: str,
         adaptor_runner: AdaptorRunner,
         shutdown_event: Event,
         *,
         log_buffer: LogBuffer | None = None,
-        bind_and_activate: bool = True,
-    ) -> None:  # pragma: no cover
-        super().__init__(socket_path, BackgroundRequestHandler, bind_and_activate)  # type: ignore
+    ) -> None:
+        super().__init__(BackgroundRequestHandler)
         self._adaptor_runner = adaptor_runner
         self._shutdown_event = shutdown_event
+        # Set by /shutdown. The shutdown event is set only after the response is sent, so that the
+        # backend does not exit before the frontend gets its response.
+        self._shutdown_requested = Event()
         self._future_runner = AsyncFutureRunner()
         self._log_buffer = log_buffer
+        # Held while a PUT request changes state, so that state changes such as /run and /cancel
+        # are handled one at a time and in order.
+        self._put_lock = Lock()
 
 
 class BackgroundRequestHandler(RequestHandler):
     """
     Class that handles HTTP requests to a BackgroundHTTPServer.
-
-    Note: The "server" argument passed to this class must be an instance of BackgroundHTTPServer
-    and the server must listen for requests using UNIX domain sockets.
     """
 
+    server: BackgroundHTTPServer  # This is here for type hinting.
+
     def __init__(
-        self, request: bytes, client_address: str, server: socketserver.BaseServer
+        self, request: socket.socket, client_address: tuple[str, int], server: BackgroundHTTPServer
     ) -> None:
-        if not isinstance(server, BackgroundHTTPServer):
-            raise TypeError(
-                "Received incompatible server class. "
-                f"Expected {BackgroundHTTPServer.__name__}, but got {type(server)}"
-            )
         super().__init__(
             request,
             client_address,
             server,
             BackgroundResourceRequestHandler,
         )
+
+    def do_PUT(self) -> None:
+        server = self.server
+        handler = self._handlers.get(urllib_parse.urlparse(self.path).path, self._DEFAULT_HANDLER)
+
+        def put() -> HTTPResponse:
+            # Read the body first, so that a client that is slow to send it doesn't hold up
+            # other requests.
+            handler.body
+            with server._put_lock:
+                return handler.put()
+
+        try:
+            self._do_request(put)
+        finally:
+            # Shut down only after the response is sent, or failed to send, so that the backend
+            # doesn't exit before the frontend gets its response.
+            if isinstance(handler, ShutdownHandler) and server._shutdown_requested.is_set():
+                server._shutdown_event.set()
 
 
 class BackgroundResourceRequestHandler(ResourceRequestHandler):
@@ -71,37 +86,17 @@ class BackgroundResourceRequestHandler(ResourceRequestHandler):
     This class only works with a BackgroundHTTPServer.
     """
 
-    @property
-    def server(self) -> BackgroundHTTPServer:
-        """
-        Property to "lazily type check" the HTTP server class this handler is used in.
-
-        This is required because the socketserver.BaseRequestHandler.__init__ method actually
-        handles the request. This means the self.handler.server variable is not set until that
-        init method is called, so we need to do this type check outside of the init chain.
-
-        Raises:
-            TypeError: Raised when the HTTP server class is not BackgroundHTTPServer.
-        """
-
-        if not isinstance(self.handler.server, BackgroundHTTPServer):
-            raise TypeError(
-                f"Incompatible HTTP server class. Expected {BackgroundHTTPServer.__name__}, got: "
-                + type(self.handler.server).__name__
-            )
-
-        return self.handler.server
+    server: BackgroundHTTPServer  # This is here for type hinting.
 
     @property
     def server_response(self):
         """
-        This property is similar to the server property. self.body variable is not set until the
-        init method is called.
+        The response generator for this request.
         """
         if not hasattr(self, "_server_response"):
             body = json.loads(self.body.decode(encoding="utf-8")) if self.body else {}
             self._server_response = ServerResponseGenerator(
-                self.server, HTTPResponse, body, self.query_string_params
+                self.server, body, self.query_string_params
             )
         return self._server_response
 

@@ -1,20 +1,19 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 
+import io
 import json
+import threading
 from http import HTTPStatus as _HTTPStatus
-from unittest.mock import MagicMock, Mock, PropertyMock, patch
-from urllib.parse import urlencode
+from unittest.mock import MagicMock
 
-from _pytest.capture import CaptureFixture as _CaptureFixture
+import pytest
+
 from openjd.adaptor_runtime_client import Action as _Action
 
 from openjd.adaptor_runtime.application_ipc import ActionsQueue as _ActionsQueue
 from openjd.adaptor_runtime.application_ipc import AdaptorServer as _AdaptorServer
 from openjd.adaptor_runtime.application_ipc._http_request_handler import (
     ActionEndpoint,
-)
-from openjd.adaptor_runtime.application_ipc._http_request_handler import (
-    AdaptorHTTPRequestHandler as _AdaptorHTTPRequestHandler,
 )
 from openjd.adaptor_runtime.application_ipc._http_request_handler import (
     PathMappingEndpoint,
@@ -28,41 +27,47 @@ from ..adaptors.fake_adaptor import FakeAdaptor
 
 
 class TestPathMappingEndpoint:
-    @patch.object(PathMappingEndpoint, "query_string_params", new_callable=PropertyMock)
-    def test_get_internal_error(self, mock_qsp):
-        # GIVEN
+    @staticmethod
+    def _handler(adaptor, body: bytes) -> PathMappingEndpoint:
         mock_request_handler = MagicMock()
-        mock_server = MagicMock(spec=_AdaptorServer)
-        mock_request_handler.server = mock_server
-        mock_qsp.side_effect = Exception("Something bad happened")
-        handler = PathMappingEndpoint(mock_request_handler)
+        mock_request_handler.server = MagicMock(spec=_AdaptorServer)
+        mock_request_handler.server.adaptor = adaptor
+        mock_request_handler.headers = {"Content-Length": str(len(body))}
+        mock_request_handler.rfile = io.BytesIO(body)
+        return PathMappingEndpoint(mock_request_handler)
+
+    def test_post_internal_error(self):
+        # GIVEN
+        adaptor = MagicMock()
+        adaptor.map_path.side_effect = Exception("Something bad happened")
+        handler = self._handler(adaptor, b'{"path": "a"}')
 
         # WHEN
-        response = handler.get()
+        response = handler.post()
 
         # THEN
-        assert response == HTTPResponse(
-            _HTTPStatus.INTERNAL_SERVER_ERROR, str(mock_qsp.side_effect)
-        )
+        assert response == HTTPResponse(_HTTPStatus.INTERNAL_SERVER_ERROR, "Something bad happened")
 
-    def test_get_no_params_returns_bad_request(self):
-        # GIVEN
-        adaptor = FakeAdaptor({})
-        mock_request_handler = MagicMock()
-        mock_server = MagicMock(spec=_AdaptorServer)
-        mock_server.adaptor = adaptor
-        mock_request_handler.server = mock_server
-        mock_request_handler.path = "localhost:8080/path_mapping"
-
-        handler = PathMappingEndpoint(mock_request_handler)
-
+    @pytest.mark.parametrize(
+        ("body", "message"),
+        [
+            pytest.param(b"", "The request body is not valid JSON.", id="empty"),
+            pytest.param(b"{", "The request body is not valid JSON.", id="malformed"),
+            pytest.param(b'"\xff"', "The request body is not valid JSON.", id="not-utf8"),
+            pytest.param(b"{}", "Missing path in request body.", id="no-path"),
+            pytest.param(b'["path"]', "Missing path in request body.", id="not-an-object"),
+            pytest.param(b'{"path": null}', "Missing path in request body.", id="null-path"),
+            pytest.param(b'{"path": 1}', "Missing path in request body.", id="number-path"),
+        ],
+    )
+    def test_post_bad_body_returns_bad_request(self, body: bytes, message: str):
         # WHEN
-        response = handler.get()
+        response = self._handler(FakeAdaptor({}), body).post()
 
         # THEN
-        assert response == HTTPResponse(_HTTPStatus.BAD_REQUEST, "Missing path in query string.")
+        assert response == HTTPResponse(_HTTPStatus.BAD_REQUEST, message)
 
-    def test_get_returns_mapped_path(self):
+    def test_post_returns_mapped_path(self):
         # GIVEN
         SOURCE_PATH = "Z:\\asset_storage1"
         DEST_PATH = "/mnt/shared/asset_storage1"
@@ -79,18 +84,10 @@ class TestPathMappingEndpoint:
                 ]
             },
         )
-        mock_request_handler = MagicMock()
-        mock_server = MagicMock(spec=_AdaptorServer)
-        mock_server.adaptor = adaptor
-        mock_request_handler.server = mock_server
-        mock_request_handler.path = "localhost:8080/path_mapping?" + urlencode(
-            {"path": SOURCE_PATH + "\\somefile.png"}
-        )
-
-        handler = PathMappingEndpoint(mock_request_handler)
+        body = json.dumps({"path": SOURCE_PATH + "\\somefile.png", "unknown": 1}).encode()
 
         # WHEN
-        response = handler.get()
+        response = self._handler(adaptor, body).post()
 
         # THEN
         assert response == HTTPResponse(
@@ -129,14 +126,12 @@ class TestPathMappingRulesEndpoint:
 
 
 class TestActionEndpoint:
-    @patch.object(
-        ActionEndpoint, "query_string_params", new_callable=PropertyMock, return_value="{}"
-    )
-    def test_get_returns_action(self, mock_qsp):
+    def test_get_returns_action(self):
         # GIVEN
         mock_request_handler = MagicMock()
         mock_server = MagicMock(spec=_AdaptorServer)
         mock_server.actions_queue = _ActionsQueue()
+        mock_server.closing = threading.Event()
         mock_request_handler.server = mock_server
 
         a1 = _Action("a1", {"arg1": "val1"})
@@ -149,71 +144,3 @@ class TestActionEndpoint:
 
         # THEN
         assert response == HTTPResponse(_HTTPStatus.OK, str(a1))
-
-    def test_dequeue_no_action(self) -> None:
-        # GIVEN
-        mock_request_handler = MagicMock()
-        mock_server = MagicMock(spec=_AdaptorServer)
-        mock_server.actions_queue = _ActionsQueue()
-        mock_request_handler.server = mock_server
-
-        handler = ActionEndpoint(mock_request_handler)
-
-        # WHEN
-        action = handler._dequeue_action()
-
-        # THEN
-        assert action is None
-
-    @patch.object(_AdaptorHTTPRequestHandler, "__init__", return_value=None)
-    def test_dequeue_action(self, mocked_init: Mock) -> None:
-        # GIVEN
-        mock_request_handler = MagicMock()
-        mock_server = MagicMock(spec=_AdaptorServer)
-        mock_server.actions_queue = _ActionsQueue()
-        mock_request_handler.server = mock_server
-
-        handler = ActionEndpoint(mock_request_handler)
-
-        a1 = _Action("a1", {"arg1": "val1"})
-        mock_server.actions_queue.enqueue_action(a1)
-
-        # WHEN
-        action = handler._dequeue_action()
-
-        # THEN
-        assert action == a1
-
-    def test_dequeue_action_no_server(self, capsys: _CaptureFixture) -> None:
-        # GIVEN
-        mock_request_handler = MagicMock()
-        mock_request_handler.server = None
-        handler = ActionEndpoint(mock_request_handler)
-
-        # WHEN
-        action = handler._dequeue_action()
-
-        # THEN
-        assert action is None
-        assert (
-            "Could not retrieve the next action because the server or actions queue"
-            " wasn't set." in capsys.readouterr().err
-        )
-
-    def test_dequeue_action_no_queue(self, capsys: _CaptureFixture) -> None:
-        # GIVEN
-        mock_request_handler = MagicMock()
-        mock_server = MagicMock(spec=_AdaptorServer)
-        mock_request_handler.server = mock_server
-
-        handler = ActionEndpoint(mock_request_handler)
-
-        # WHEN
-        action = handler._dequeue_action()
-
-        # THEN
-        assert action is None
-        assert (
-            "Could not retrieve the next action because the server or actions queue"
-            " wasn't set." in capsys.readouterr().err
-        )

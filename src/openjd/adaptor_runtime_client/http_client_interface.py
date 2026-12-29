@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json as _json
 import signal as _signal
 import threading as _threading
 import warnings
@@ -10,12 +11,14 @@ from .base_client_interface import Response as _Response
 from typing import Dict as _Dict
 
 from .base_client_interface import BaseClientInterface
-from .connection import UnixHTTPConnection as _UnixHTTPConnection
-from urllib.parse import urlencode as _urlencode
+from .connection import http_connection as _http_connection
 
 # Set timeout to None so our requests are blocking calls with no timeout.
 # See socket.settimeout
 _REQUEST_TIMEOUT = None
+
+# The signal that asks the application to shut down: SIGBREAK on Windows, SIGTERM elsewhere.
+_SHUTDOWN_SIGNAL = getattr(_signal, "SIGBREAK", _signal.SIGTERM)
 
 SOCKET_PATH_DEPRECATED_MESSAGE = (
     "The 'socket_path' parameter is deprecated; use 'server_path' instead"
@@ -23,11 +26,10 @@ SOCKET_PATH_DEPRECATED_MESSAGE = (
 
 
 class HTTPClientInterface(BaseClientInterface):
-    def __init__(self, server_path: str, **kwargs) -> None:
-        """When the client is created, we need the port number to connect to the server.
-
+    def __init__(self, server_path: str | None = None, **kwargs) -> None:
+        """
         Args:
-            server_path (str): The path to the UNIX domain socket to use.
+            server_path (str): The "host:port/id" address of the adaptor server.
         """
 
         socket_path = kwargs.get("socket_path")
@@ -36,14 +38,19 @@ class HTTPClientInterface(BaseClientInterface):
             if server_path is not None:
                 raise ValueError("Cannot use both 'server_path' and 'socket_path'")
             server_path = socket_path
+        if server_path is None:
+            raise TypeError("Missing the server address: 'server_path'")
 
         super().__init__(server_path)
 
         if _threading.current_thread() is _threading.main_thread():
             # NOTE: The signals SIGKILL and SIGSTOP cannot be caught, blocked, or ignored.
             # Reference: https://man7.org/linux/man-pages/man7/signal.7.html
-            # SIGTERM graceful shutdown.
-            _signal.signal(_signal.SIGTERM, self.graceful_shutdown)
+            try:
+                _signal.signal(_SHUTDOWN_SIGNAL, self.graceful_shutdown)
+            except ValueError:
+                # Raised in the main thread of a sub-interpreter, which can't handle signals.
+                pass
 
     @property
     def socket_path(self):
@@ -56,7 +63,7 @@ class HTTPClientInterface(BaseClientInterface):
         self.server_path = value
 
     def _send_request(
-        self, method: str, request_path: str, *, query_string_params: _Dict | None = None
+        self, method: str, request_path: str, *, json_body: _Dict | None = None
     ) -> _Response:
         """
         Send a request to the server and return the response.
@@ -64,8 +71,8 @@ class HTTPClientInterface(BaseClientInterface):
         Args:
             method (str): The HTTP method, e.g. 'GET', 'POST'.
             request_path (str): The path for the request.
-            query_string_params (_Dict | None, optional): Query string parameters to include in the request.
-                Defaults to None. In Linux, the query string parameters will be added to the URL
+            json_body (_Dict | None, optional): Object to send as the JSON body of the request.
+                Defaults to None.
 
         Returns:
             Response: The response from the server.
@@ -73,10 +80,9 @@ class HTTPClientInterface(BaseClientInterface):
         headers = {
             "Content-type": "application/json",
         }
-        connection = _UnixHTTPConnection(self.socket_path, timeout=_REQUEST_TIMEOUT)
-        if query_string_params:
-            request_path += "?" + _urlencode(query_string_params)
-        connection.request(method, request_path, headers=headers)
+        connection = _http_connection(self.server_path, timeout=_REQUEST_TIMEOUT)
+        request_body = None if json_body is None else _json.dumps(json_body).encode("utf-8")
+        connection.request(method, request_path, body=request_body, headers=headers)
         response = connection.getresponse()
         connection.close()
         length = response.length if response.length else 0

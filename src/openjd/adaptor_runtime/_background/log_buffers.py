@@ -7,10 +7,8 @@ import os
 import threading
 import time
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
 from typing import List
 
-from .._utils import secure_open
 from .model import BufferedOutput
 
 
@@ -97,65 +95,6 @@ class InMemoryLogBuffer(LogBuffer):
         with self._last_chunk_lock:
             if self._last_chunk and self._last_chunk.id == chunk_id:
                 self._last_chunk = None
-                return True
-
-        return False
-
-
-@dataclass
-class _FileChunk:
-    id: str | None
-    start: int
-    end: int
-
-
-class FileLogBuffer(LogBuffer):
-    """
-    Log buffer that uses a file to buffer the output.
-
-    This buffer keeps track of a section in a file with start/end stream positions. This section
-    grows until it is explicitly cleared. If a new chunk is created without clearing the previous
-    one, the new chunk's section includes all data in the previous chunk's section, in addition to
-    new buffered data, and replaces it.
-    """
-
-    _filepath: str
-    _chunk: _FileChunk
-
-    def __init__(self, filepath: str, *, formatter: logging.Formatter | None = None) -> None:
-        super().__init__(formatter=formatter)
-        self._filepath = filepath
-        self._chunk = _FileChunk(id=None, start=0, end=0)
-        self._file_lock = threading.Lock()
-        self._chunk_lock = threading.Lock()
-
-    def buffer(self, record: logging.LogRecord) -> None:
-        with (
-            self._file_lock,
-            secure_open(self._filepath, open_mode="a", encoding="utf-8") as f,
-        ):
-            f.write(self._format(record))
-
-    def chunk(self) -> BufferedOutput:
-        id = self._create_id()
-
-        with (
-            self._chunk_lock,
-            self._file_lock,
-            open(self._filepath, mode="r", encoding="utf-8") as f,
-        ):
-            self._chunk.id = id
-            f.seek(self._chunk.start)
-            output = f.read()
-            self._chunk.end = f.tell()
-
-        return BufferedOutput(id, output)
-
-    def clear(self, chunk_id: str) -> bool:
-        with self._chunk_lock:
-            if self._chunk.id == chunk_id:
-                self._chunk.start = self._chunk.end
-                self._chunk.id = None
                 return True
 
         return False
