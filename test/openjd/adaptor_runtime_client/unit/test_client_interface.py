@@ -13,7 +13,6 @@ from typing import (
     Optional as _Optional,
 )
 from unittest import mock
-from urllib.parse import urlencode
 
 import pytest
 from _pytest.capture import CaptureFixture as _CaptureFixture
@@ -83,8 +82,9 @@ class TestClientInterface:
         mocked_HTTPConnection_request.assert_has_calls(
             [
                 mock.call(
-                    "GET",
-                    "/path_mapping?" + urlencode({"path": original_path}),
+                    "POST",
+                    "/path_mapping",
+                    body=json.dumps({"path": original_path}).encode("utf-8"),
                     headers={"Content-type": "application/json"},
                 ),
             ]
@@ -144,6 +144,7 @@ class TestClientInterface:
                 mock.call(
                     "GET",
                     "/path_mapping_rules",
+                    body=None,
                     headers={"Content-type": "application/json"},
                 ),
             ]
@@ -179,7 +180,7 @@ class TestClientInterface:
             raised_err.value
         )
         mock_request.assert_called_once_with(
-            "GET", "/path_mapping_rules", headers={"Content-type": "application/json"}
+            "GET", "/path_mapping_rules", body=None, headers={"Content-type": "application/json"}
         )
         mock_getresponse.assert_called_once()
         mock_close.assert_called_once()
@@ -211,7 +212,7 @@ class TestClientInterface:
             in str(raised_err.value)
         )
         mock_request.assert_called_once_with(
-            "GET", "/path_mapping_rules", headers={"Content-type": "application/json"}
+            "GET", "/path_mapping_rules", body=None, headers={"Content-type": "application/json"}
         )
         mock_getresponse.assert_called_once()
         mock_close.assert_called_once()
@@ -243,7 +244,7 @@ class TestClientInterface:
             in str(raised_err.value)
         )
         mock_request.assert_called_once_with(
-            "GET", "/path_mapping_rules", headers={"Content-type": "application/json"}
+            "GET", "/path_mapping_rules", body=None, headers={"Content-type": "application/json"}
         )
         mock_getresponse.assert_called_once()
         mock_close.assert_called_once()
@@ -276,8 +277,9 @@ class TestClientInterface:
         mocked_HTTPConnection_request.assert_has_calls(
             [
                 mock.call(
-                    "GET",
-                    "/path_mapping?" + urlencode({"path": ORIGINAL_PATH}),
+                    "POST",
+                    "/path_mapping",
+                    body=json.dumps({"path": ORIGINAL_PATH}).encode("utf-8"),
                     headers={"Content-type": "application/json"},
                 ),
             ]
@@ -324,8 +326,12 @@ class TestClientInterface:
         status, reason, action = dcc_client._request_next_action()
         mocked_HTTPConnection_request.assert_has_calls(
             [
-                mock.call("GET", "/action", headers={"Content-type": "application/json"}),
-                mock.call("GET", "/action", headers={"Content-type": "application/json"}),
+                mock.call(
+                    "GET", "/action", body=None, headers={"Content-type": "application/json"}
+                ),
+                mock.call(
+                    "GET", "/action", body=None, headers={"Content-type": "application/json"}
+                ),
             ]
         )
         mocked_HTTPConnection_close.assert_has_calls(

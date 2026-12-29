@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json as _json
 import signal as _signal
 import threading as _threading
 import warnings
@@ -11,7 +12,6 @@ from typing import Dict as _Dict
 
 from .base_client_interface import BaseClientInterface
 from .connection import http_connection as _http_connection
-from urllib.parse import urlencode as _urlencode
 
 # Set timeout to None so our requests are blocking calls with no timeout.
 # See socket.settimeout
@@ -63,7 +63,7 @@ class HTTPClientInterface(BaseClientInterface):
         self.server_path = value
 
     def _send_request(
-        self, method: str, request_path: str, *, query_string_params: _Dict | None = None
+        self, method: str, request_path: str, *, json_body: _Dict | None = None
     ) -> _Response:
         """
         Send a request to the server and return the response.
@@ -71,7 +71,7 @@ class HTTPClientInterface(BaseClientInterface):
         Args:
             method (str): The HTTP method, e.g. 'GET', 'POST'.
             request_path (str): The path for the request.
-            query_string_params (_Dict | None, optional): Query string parameters to include in the request.
+            json_body (_Dict | None, optional): Object to send as the JSON body of the request.
                 Defaults to None.
 
         Returns:
@@ -81,9 +81,8 @@ class HTTPClientInterface(BaseClientInterface):
             "Content-type": "application/json",
         }
         connection = _http_connection(self.server_path, timeout=_REQUEST_TIMEOUT)
-        if query_string_params:
-            request_path += "?" + _urlencode(query_string_params)
-        connection.request(method, request_path, headers=headers)
+        request_body = None if json_body is None else _json.dumps(json_body).encode("utf-8")
+        connection.request(method, request_path, body=request_body, headers=headers)
         response = connection.getresponse()
         connection.close()
         length = response.length if response.length else 0

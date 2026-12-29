@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from http import HTTPStatus
 from time import sleep
-from typing import TYPE_CHECKING, Callable, Dict, Any
+from typing import TYPE_CHECKING, Callable
 
 from .._http import HTTPResponse
 
@@ -22,7 +22,6 @@ class AdaptorServerResponseGenerator:
     def __init__(
         self,
         server: AdaptorServer,
-        query_string_params: Dict[str, Any],
         client_connected: Callable[[], bool] = lambda: True,
     ) -> None:
         """
@@ -30,30 +29,32 @@ class AdaptorServerResponseGenerator:
 
         Args:
             server: The server used for communication.
-            query_string_params: The request parameters sent by the client.
             client_connected: Returns whether the client is still connected.
         """
         self.server = server
-        self.query_string_params = query_string_params
         self.client_connected = client_connected
 
-    def generate_path_mapping_get_response(self) -> HTTPResponse:
+    def generate_path_mapping_post_response(self, body: bytes | None) -> HTTPResponse:
         """
-        Handle GET request to /path_mapping path.
+        Handle POST request to /path_mapping path.
+
+        Args:
+            body: A JSON object with the "path" to map. Other keys are ignored.
 
         Returns:
             HTTPResponse: A body and response code to send to the DCC Client
         """
 
-        if "path" in self.query_string_params:
-            return HTTPResponse(
-                HTTPStatus.OK,
-                json.dumps(
-                    {"path": self.server.adaptor.map_path(self.query_string_params["path"][0])}
-                ),
-            )
-        else:
-            return HTTPResponse(HTTPStatus.BAD_REQUEST, "Missing path in query string.")
+        try:
+            request = json.loads(body or b"")
+        except ValueError:
+            return HTTPResponse(HTTPStatus.BAD_REQUEST, "The request body is not valid JSON.")
+
+        path = request.get("path") if isinstance(request, dict) else None
+        if not isinstance(path, str):
+            return HTTPResponse(HTTPStatus.BAD_REQUEST, "Missing path in request body.")
+
+        return HTTPResponse(HTTPStatus.OK, json.dumps({"path": self.server.adaptor.map_path(path)}))
 
     def generate_path_mapping_rules_get_response(self) -> HTTPResponse:
         """

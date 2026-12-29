@@ -1,10 +1,12 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 
+import codecs
+import io
 import http.client as _http_client
 import threading as _threading
 import time
 from time import sleep as _sleep
-from typing import Dict, Generator
+from typing import Any, Callable, Dict, Generator
 from unittest import mock as _mock
 
 import pytest
@@ -240,24 +242,75 @@ class TestAdaptorIPC:
         conn = _http_connection(running_server.server_path, timeout=5)
 
         # WHEN
-        conn.request("GET", "/path_mapping")
+        conn.request("POST", "/path_mapping", body="{}")
         response = conn.getresponse()
         body = response.read()
         conn.close()
 
         # THEN
         assert response.status == 400
-        assert body == b"Missing path in query string."
+        assert body == b"Missing path in request body."
 
-    def test_map_path_with_empty_path(self, running_server: _AdaptorServer):
+    @pytest.mark.parametrize(
+        ("source_path", "dest_path"),
+        [
+            pytest.param("", "", id="empty"),
+            pytest.param(" ", " ", id="space"),
+            pytest.param("a&path=b?c#d%20+e;f=g", "a&path=b?c#d%20+e;f=g", id="url-syntax"),
+            pytest.param("/a/line\nbreak\r\ttab\"'", "/a/line\nbreak\r\ttab\"'", id="control"),
+            # How os.fsdecode() represents a Linux file name that isn't valid UTF-8, and a Windows
+            # file name with an unpaired surrogate.
+            pytest.param("/a/caf\udce9.ma", "/a/caf\udce9.ma", id="not-unicode"),
+            pytest.param(
+                "Z:\\asset_storage1\\caf\udce9.ma",
+                "/mnt/shared/asset_storage1/caf\udce9.ma",
+                id="not-unicode-mapped",
+            ),
+            pytest.param("/a/日本.ma", "/a/日本.ma", id="not-in-cp1252"),
+            # Longer than the 64 KiB that the server allows for a request line.
+            pytest.param("/" + "a" * 100_000, "/" + "a" * 100_000, id="long"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "make_stdout",
+        [
+            pytest.param(lambda: io.TextIOWrapper(io.BytesIO(), encoding="utf-8"), id="utf-8"),
+            pytest.param(lambda: io.TextIOWrapper(io.BytesIO(), encoding="cp1252"), id="cp1252"),
+            # Applications can replace stdout with an object that doesn't report its encoding.
+            pytest.param(lambda: codecs.getwriter("cp1252")(io.BytesIO()), id="no-encoding"),
+            pytest.param(lambda: None, id="no-stdout"),
+        ],
+    )
+    def test_map_path_with_unusual_path(
+        self,
+        running_server: _AdaptorServer,
+        source_path: str,
+        dest_path: str,
+        make_stdout: Callable[[], Any],
+    ):
         # GIVEN
         client = _FakeAppClient(running_server.server_path)
 
         # WHEN
-        mapped = client.map_path("")
+        with _mock.patch("sys.stdout", make_stdout()):
+            mapped = client.map_path(source_path)
 
         # THEN
-        assert mapped == ""
+        assert mapped == dest_path
+
+    def test_map_path_error_with_path_that_is_not_unicode(self, running_server: _AdaptorServer):
+        # GIVEN
+        client = _FakeAppClient(running_server.server_path)
+
+        # WHEN
+        with _mock.patch.object(
+            running_server.adaptor, "map_path", side_effect=ValueError("cannot map /a\udce9")
+        ):
+            with pytest.raises(RuntimeError) as exc_info:
+                client.map_path("/a\udce9")
+
+        # THEN
+        assert "Status: 500, Response: 'cannot map /a\\udce9'" in str(exc_info.value)
 
     def test_map_path_while_waiting_for_action(self, running_server: _AdaptorServer):
         # GIVEN
@@ -273,6 +326,23 @@ class TestAdaptorIPC:
         running_server.actions_queue.enqueue_action(_Action("close"))
         waiting.join(timeout=5)
         assert not waiting.is_alive()
+
+    @pytest.mark.parametrize(
+        "headers",
+        [
+            pytest.param({"Origin": "https://example.com"}, id="origin"),
+            pytest.param({"Sec-Fetch-Site": "cross-site"}, id="sec-fetch"),
+            pytest.param({"Host": "attacker.example"}, id="rebound-host"),
+        ],
+    )
+    def test_browser_request_can_not_map_path(
+        self, running_server: _AdaptorServer, headers: Dict[str, str]
+    ):
+        # WHEN
+        response = self._request(running_server, "POST", "/path_mapping", headers)
+
+        # THEN
+        assert response.status == 403
 
     @pytest.mark.parametrize(
         "headers",

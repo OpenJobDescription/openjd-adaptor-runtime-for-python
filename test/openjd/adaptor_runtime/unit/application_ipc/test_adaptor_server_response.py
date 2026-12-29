@@ -20,7 +20,7 @@ class TestGenerateActionGetResponse:
         server = MagicMock(spec=AdaptorServer)
         server.actions_queue = actions
         server.closing = threading.Event()
-        return AdaptorServerResponseGenerator(server, {}, client_connected=client_connected)
+        return AdaptorServerResponseGenerator(server, client_connected=client_connected)
 
     def test_responds_with_next_action(self) -> None:
         # GIVEN

@@ -46,7 +46,6 @@ class AdaptorResourceRequestHandler(ResourceRequestHandler):
         if not hasattr(self, "_server_response"):
             self._server_response = AdaptorServerResponseGenerator(
                 self.server,
-                self.query_string_params,
                 client_connected=self.handler.client_connected,
             )
         return self._server_response
@@ -55,15 +54,16 @@ class AdaptorResourceRequestHandler(ResourceRequestHandler):
 class PathMappingEndpoint(AdaptorResourceRequestHandler):
     path = "/path_mapping"
 
-    def get(self) -> HTTPResponse:
+    def post(self) -> HTTPResponse:
         """
-        GET Handler for the Path Mapping Endpoint
+        POST Handler for the Path Mapping Endpoint. The path is sent in a JSON body rather than the
+        query string, because JSON can carry any path, including one that isn't valid Unicode.
 
         Returns:
             HTTPResponse: A body and response code to send to the DCC Client
         """
         try:
-            return self.server_response.generate_path_mapping_get_response()
+            return self.server_response.generate_path_mapping_post_response(self.body)
         except Exception as e:
             return HTTPResponse(HTTPStatus.INTERNAL_SERVER_ERROR, body=str(e))
 

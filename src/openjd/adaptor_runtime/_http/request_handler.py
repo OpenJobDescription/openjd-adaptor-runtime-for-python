@@ -69,6 +69,11 @@ class RequestHandler(server.BaseHTTPRequestHandler):
         handler = self._handlers.get(parsed_path.path, self._DEFAULT_HANDLER)
         self._do_request(handler.get)
 
+    def do_POST(self) -> None:
+        parsed_path = urllib_parse.urlparse(self.path)
+        handler = self._handlers.get(parsed_path.path, self._DEFAULT_HANDLER)
+        self._do_request(handler.post)
+
     def do_PUT(self) -> None:
         parsed_path = urllib_parse.urlparse(self.path)
         handler = self._handlers.get(parsed_path.path, self._DEFAULT_HANDLER)
@@ -135,7 +140,8 @@ class RequestHandler(server.BaseHTTPRequestHandler):
         _logger.debug(f"Sending status code {response.status} for request to {path_to_log}")
 
         if response.body:
-            body = response.body.encode("utf-8")
+            # An error message can include a path that isn't valid Unicode.
+            body = response.body.encode("utf-8", errors="backslashreplace")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -173,6 +179,12 @@ class ResourceRequestHandler(abc.ABC):
         """
         return HTTPResponse(HTTPStatus.NOT_IMPLEMENTED, None)
 
+    def post(self) -> HTTPResponse:
+        """
+        Handles HTTP POST
+        """
+        return HTTPResponse(HTTPStatus.NOT_IMPLEMENTED, None)
+
     def put(self) -> HTTPResponse:
         """
         Handles HTTP PUT
@@ -195,9 +207,7 @@ class ResourceRequestHandler(abc.ABC):
         """
         if not hasattr(self, "_query_string_params"):
             parsed_path = urllib_parse.urlparse(self.handler.path)
-            self._query_string_params = urllib_parse.parse_qs(
-                parsed_path.query, keep_blank_values=True
-            )
+            self._query_string_params = urllib_parse.parse_qs(parsed_path.query)
         return self._query_string_params
 
     @property

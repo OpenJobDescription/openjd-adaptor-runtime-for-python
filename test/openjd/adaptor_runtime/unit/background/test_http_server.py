@@ -401,7 +401,7 @@ class TestHeartbeatHandler:
 
             # THEN
             mock_urlparse.assert_called_once_with(mock_handler.path)
-            mock_parse_qs.assert_called_once_with(mock_url.query, keep_blank_values=True)
+            mock_parse_qs.assert_called_once_with(mock_url.query)
             assert ack_id == result
 
         @patch("urllib.parse.urlparse")
@@ -436,7 +436,7 @@ class TestHeartbeatHandler:
 
             # THEN
             mock_urlparse.assert_called_once_with(mock_handler.path)
-            mock_parse_qs.assert_called_once_with(mock_url.query, keep_blank_values=True)
+            mock_parse_qs.assert_called_once_with(mock_url.query)
             assert result is None
 
         @patch("urllib.parse.urlparse")
@@ -474,7 +474,7 @@ class TestHeartbeatHandler:
 
             # THEN
             mock_urlparse.assert_called_once_with(mock_handler.path)
-            mock_parse_qs.assert_called_once_with(mock_url.query, keep_blank_values=True)
+            mock_parse_qs.assert_called_once_with(mock_url.query)
             assert raised_err.match(
                 f"Expected one value for {ServerResponseGenerator._ACK_ID_KEY}, but found: 2"
             )
