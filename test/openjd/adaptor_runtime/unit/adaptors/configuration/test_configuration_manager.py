@@ -537,7 +537,7 @@ class TestConfigurationManager:
             mock_from_file.assert_called_once_with(config_path, schema_path)
 
         @patch.object(configuration_manager, "_ensure_config_file", return_value=False)
-        def test_warns_when_file_is_nonvalid(
+        def test_logs_empty_default_fallback_at_debug_level(
             self,
             mock_ensure_config_file: MagicMock,
             caplog: pytest.LogCaptureFixture,
@@ -550,16 +550,19 @@ class TestConfigurationManager:
             )
             cls_mock = MagicMock()
             manager._config_cls = cls_mock
+            caplog.set_level("DEBUG", logger=configuration_manager.__name__)
 
             # WHEN
             manager.get_default_config()
 
             # THEN
             mock_ensure_config_file.assert_called_once_with(config_path, create=True)
-            assert (
-                f"Default configuration file at {config_path} is not a valid file. "
-                "Using empty configuration."
-            ) in caplog.text
+            records = [r for r in caplog.records if r.name == configuration_manager.__name__]
+            assert len(records) == 1
+            assert records[0].levelname == "DEBUG"
+            assert records[0].message == (
+                f"Default configuration unavailable at {config_path}. Using empty configuration."
+            )
             cls_mock.assert_called_once_with({})
 
     class TestSystemConfig:

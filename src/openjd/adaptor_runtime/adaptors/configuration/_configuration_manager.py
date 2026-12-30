@@ -153,8 +153,8 @@ class ConfigurationManager(Generic[_ConfigType]):
         Gets the default configuration.
         """
         if not _ensure_config_file(self._default_config_path, create=True):
-            _logger.warning(
-                f"Default configuration file at {self._default_config_path} is not a valid file. "
+            _logger.debug(
+                f"Default configuration unavailable at {self._default_config_path}. "
                 "Using empty configuration."
             )
             return self._config_cls({})
